@@ -28,6 +28,9 @@ Database migrations run automatically at startup.
 |---|---|
 | `POST /api/auth/login` | `{"email","password"}` → `{"token","user":{"id","role"}}` |
 | `POST /api/eval/actors` | Test hook, see below |
+| `POST /api/orders` | Place an order (customer, with `Idempotency-Key`), see Orders |
+| `GET /api/orders/:id` | Read it: its customer, restaurant, assigned rider, or admin |
+| `POST /api/orders/:id/status` | `{"status","reason"?}`: move the order on, or cancel it |
 | `GET /health`, `/health/ready` | Process is up; database and Redis are reachable |
 | `GET /docs` | OpenAPI UI (`/docs/json` for the document) |
 
@@ -37,6 +40,51 @@ Protected routes take `Authorization: Bearer <token>`. Tokens last 7 days. Every
 curl -s http://localhost:3000/api/auth/login -H 'content-type: application/json' \
   -d '{"email":"customer@tomato.test","password":"tomato-demo-customer-2026"}'
 ```
+
+## Orders
+
+```bash
+curl -s http://localhost:3000/api/orders -H "authorization: Bearer $TOKEN" \
+  -H 'idempotency-key: order-1' -H 'content-type: application/json' \
+  -d '{"restaurant_id":"<uuid>","items":[{"name":"Pizza","price":200,"qty":2}],"delivery_location":{"lat":12.9716,"lng":77.5946}}'
+```
+
+The brief gives no order body, so only `restaurant_id` (or `restaurantId`) is required. Restaurant ids come from the test hook.
+
+| Field | Default when left out | Accepted if sent |
+|---|---|---|
+| `items` | one item with the three defaults below | 1 to 20 items |
+| `items[].name` | `"Item"` | 1 to 100 characters |
+| `items[].price` | `100` | whole number, 1 to 1,000,000 |
+| `items[].qty` (or `quantity`) | `1` | whole number, 1 to 100 |
+| `delivery_location` (or `dropoff`, `location`) | the restaurant's position | both `lat`/`latitude` and `lng`/`longitude`/`lon` |
+
+Anything sent is checked (400 if wrong); unknown fields are ignored. The server computes `total` as the sum of price × quantity, so a `total` in the request is ignored.
+
+**Repeats.** `Idempotency-Key` is required (1 to 200 characters, bare or quoted) and belongs to one customer.
+
+| Request | Answer |
+|---|---|
+| Same key, same order | the stored first 201, even if the order has moved on since |
+| Same key while the first is still running | 409 `IDEMPOTENCY_KEY_IN_PROGRESS`, send it again shortly |
+| Same key, different order | 422 `IDEMPOTENCY_KEY_REUSED` |
+| Same key after a request that failed | treated as new |
+
+**Status changes.** Anything not in this table is refused.
+
+| To | From | Who |
+|---|---|---|
+| `ACCEPTED` | `PLACED`, and paid | the order's restaurant |
+| `READY` | `ACCEPTED` | the order's restaurant |
+| `PICKED_UP` | `READY` | the assigned rider |
+| `DELIVERED` | `PICKED_UP` | the assigned rider |
+| `CANCELLED` | `PLACED` | the order's customer or restaurant, admin |
+| `CANCELLED` | `ACCEPTED`, `READY` | the order's restaurant, admin |
+| `CANCELLED` | `PICKED_UP` | admin |
+
+Sending the current status again is 409 `ILLEGAL_TRANSITION`, naming that status. Delivering or cancelling frees the rider's slot and closes open offers. A cancelled paid order is not refunded (payments are a mock).
+
+Payments and dispatch are not built yet, so on a running server an order cannot be paid or given a rider: it can be placed, read and cancelled. The later steps are covered by tests that set payment and rider in the database.
 
 ## Test logins
 Created at startup. These are demo accounts and their passwords are public on purpose.
@@ -64,10 +112,14 @@ New riders are offline until they send a location.
 |---|---|
 | Foundation: config, errors, logging, docs, health, migrations | deployed |
 | Auth and roles: login, four roles, routes closed by default, seeded accounts, test hook | deployed |
-| Orders, locations, dispatch, tracking, payments, AI support | not started |
+| Orders and status changes: no duplicates, legal changes only | built and tested locally, not deployed |
+| Locations, dispatch, tracking, payments, AI support | not started |
 
 ## Known limits
 - **A login flood can lock out real users.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. There is no per-IP or per-account limit, because either could lock out legitimate users who share an address or a demo account. Other endpoints do not use this queue, but a flood still uses CPU they need.
+- **The customer sets the prices.** There is no menu, so item prices come from the request and a customer can choose their own total. A real system would look prices up on the server.
+- **Idempotency keys never expire**, so the table grows by one row per order.
+- **A token outlives its user.** Placing an order with the token of a deleted user answers 500.
 
 ## AI usage log
 | Date | What AI did | What I checked or changed |
@@ -76,3 +128,4 @@ New riders are offline until they send a location.
 | 25 Dec | Claude Code: login and roles (plan, audit of the plan, code, tests, docs) | Asked for an audit of the plan before approving it; chose to publish the demo admin password |
 | 25 Dec | Claude Code: tested the first two modules, compared login limiting options, fixed stalled-request handling | Questioned a login queue I had not asked for and kept it after comparing options; required a failing test before the fix |
 | 25 Dec | Claude Code: deployment instructions, diagnosed a failed first deploy, checked the live service | Created the Render services myself and fixed the database address |
+| 25 Dec | Claude Code: orders and state machine (plan, self-review of the plan, tests, code, docs) | Reviewed the plan over several rounds; decided the duplicate-request answers, who may cancel, and to keep client prices as a known limit; asked for proof against a real database, and had the three left-out delivery aliases added |

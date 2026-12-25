@@ -1,6 +1,6 @@
 # Architecture
 
-One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation and login with roles.
+One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation, login with roles, and orders with their status changes.
 
 ## Diagram (target)
 
@@ -27,19 +27,27 @@ One check runs on every request. A route states `'public'` or a list of roles; a
 | `POST /api/auth/login` | public | built |
 | `POST /api/eval/actors` | public, only when the flag is on | built |
 | `POST /api/payments/webhook` | public, verified by signature | planned |
-| `POST /api/orders` | customer | planned |
-| `GET /api/orders/:id` | its customer, restaurant, assigned or offered rider; admin | planned |
-| `POST /api/orders/:id/status` | restaurant, rider, customer (own order), admin (cancel) | planned |
+| `POST /api/orders` | customer | built |
+| `GET /api/orders/:id` | its customer, restaurant, assigned rider; admin (offered rider: with dispatch) | built |
+| `POST /api/orders/:id/status` | restaurant, rider, customer (own order), admin (cancel) | built |
 | `POST /api/riders/:id/location`, accept offer | that rider | planned |
 | `GET /api/riders/:id/offers` | that rider, admin | planned |
 | `GET /api/orders/:id/track` | the order's customer, admin | planned |
 | `POST /api/support/ask` | customer (own order), admin | planned |
 | `GET /api/admin/*` | admin | planned |
 
+## Orders
+
+One table in code (`orders/transitions.ts`) says which role may move an order from which status; only `changeStatus` writes the status. Each change locks the order row, checks, updates only if the status is still the expected one, and records an event, all in one transaction. Locks are always taken in the order order → rider → offer.
+
+Creating an order: return the stored answer if the key is known; otherwise take a transaction-level advisory lock on (customer, key), look again, and write the order, its event and the answer together. The table's primary key backs this up.
+
 ## Trade-offs so far
 
 | Decision | Why | Cost |
 |---|---|---|
+| A repeat that arrives while the first is running gets 409, not a wait | It holds no database connection while waiting | The caller has to send it again |
+| The stored answer is replayed as it was | A repeat means the same request, so it gets the same answer | It can show an older status |
 | Migrations run at startup | The host's free plan has no one-off jobs or shell | Slightly slower boot; instances wait on a lock |
 | `/health` does no I/O | A database blip should not make the host restart the service | Dependency state is only on `/health/ready` |
 | Request clients to Redis fail fast | A request must not hang while Redis is away | Brief 503 errors during a Redis outage |

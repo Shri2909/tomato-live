@@ -1,0 +1,120 @@
+import { z } from 'zod';
+import { AppError } from '../../errors.ts';
+
+export const STATUSES = ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'] as const;
+export type Status = (typeof STATUSES)[number];
+
+/** The brief gives no order body, so everything but the restaurant is optional. These fill the gaps. */
+const DEFAULT_ITEM = { name: 'Item', price: 100, qty: 1 };
+
+const latitude = z.number().min(-85.05112878).max(85.05112878);
+const longitude = z.number().min(-180).max(180);
+
+// 20 items x 1,000,000 x 100 = 2,000,000,000, which still fits the INTEGER total column.
+const item = z.object({
+  name: z.string().min(1).max(100).optional(),
+  price: z.number().int().min(1).max(1_000_000).optional(),
+  qty: z.number().int().min(1).max(100).optional(),
+  quantity: z.number().int().min(1).max(100).optional(),
+});
+
+const location = z.object({
+  lat: latitude.optional(),
+  lng: longitude.optional(),
+  latitude: latitude.optional(),
+  longitude: longitude.optional(),
+  lon: longitude.optional(),
+});
+
+/** Unknown fields, "total" among them, are dropped. */
+export const orderBody = z
+  .object({
+    restaurant_id: z.string().max(100).optional(),
+    restaurantId: z.string().max(100).optional(),
+    items: z.array(item).min(1).max(20).optional(),
+    delivery_location: location.optional(),
+    dropoff: location.optional(),
+    location: location.optional(),
+  })
+  .meta({
+    description:
+      'Only restaurant_id is required. items defaults to [{"name":"Item","price":100,"qty":1}], and so does ' +
+      'each value left out of an item. delivery_location defaults to the restaurant. total = sum of price x qty.',
+    examples: [
+      {
+        restaurant_id: '00000000-0000-0000-0000-000000000000',
+        items: [{ name: 'Pizza', price: 200, qty: 2 }],
+        delivery_location: { lat: 12.9716, lng: 77.5946 },
+      },
+    ],
+  })
+  .transform((body, ctx) => {
+    const fail = (path: string, message: string) => {
+      ctx.addIssue({ code: 'custom', path: [path], message });
+      return z.NEVER;
+    };
+    const restaurant = body.restaurant_id ?? body.restaurantId;
+    if (restaurant === undefined) return fail('restaurant_id', 'is required');
+
+    let delivery: { lat: number; lng: number } | null = null;
+    const sent = body.delivery_location ?? body.dropoff ?? body.location;
+    if (sent) {
+      const lat = sent.lat ?? sent.latitude;
+      const lng = sent.lng ?? sent.longitude ?? sent.lon;
+      if (lat === undefined || lng === undefined) return fail('delivery_location', 'needs both lat and lng');
+      delivery = { lat, lng };
+    }
+
+    const lines: z.infer<typeof item>[] = body.items ?? [{}];
+    // The keys are always built in this order, so two ways of writing one order hash the same.
+    return {
+      restaurant_id: restaurant.toLowerCase(),
+      items: lines.map((line) => ({
+        name: line.name ?? DEFAULT_ITEM.name,
+        price: line.price ?? DEFAULT_ITEM.price,
+        qty: line.qty ?? line.quantity ?? DEFAULT_ITEM.qty,
+      })),
+      delivery_location: delivery,
+    };
+  });
+
+export type NewOrder = z.infer<typeof orderBody>;
+
+/** Accepts the key bare or in quotes, as the IETF draft writes it. */
+export function parseIdempotencyKey(header: string | string[] | undefined): string {
+  const key = String(header ?? '')
+    .trim()
+    .replace(/^"(.*)"$/, '$1');
+  if (key.trim() === '') {
+    throw new AppError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Send an Idempotency-Key header with this request');
+  }
+  if (key.length > 200) throw new AppError(400, 'VALIDATION_ERROR', 'Idempotency-Key is longer than 200 characters');
+  return key;
+}
+
+export const statusBody = z.object({
+  status: z
+    .string()
+    .max(20)
+    .meta({ description: 'ACCEPTED, READY, PICKED_UP, DELIVERED or CANCELLED', examples: ['CANCELLED'] })
+    .transform((value) => value.toUpperCase().replace(/^CANCELED$/, 'CANCELLED'))
+    .pipe(z.enum(STATUSES)),
+  reason: z.string().max(200).optional().meta({ description: 'Kept only when cancelling', examples: ['ordered twice'] }),
+});
+
+export const orderSchema = z.object({
+  id: z.string(),
+  status: z.enum(STATUSES),
+  total: z.number(),
+  payment_status: z.enum(['UNPAID', 'PAID']),
+  customer_id: z.string(),
+  restaurant_id: z.string(),
+  rider_id: z.string().nullable(),
+  items: z.array(z.object({ name: z.string(), price: z.number(), qty: z.number() })),
+  delivery_location: z.object({ lat: z.number(), lng: z.number() }),
+  cancel_reason: z.string().nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+export type OrderJson = z.infer<typeof orderSchema>;

@@ -7,6 +7,7 @@ import { AppError, describeError, errorBody } from './errors.ts';
 import { authRoutes } from './modules/auth/routes.ts';
 import { evalRoutes } from './modules/eval/routes.ts';
 import { healthRoutes, type HealthChecks } from './modules/health/routes.ts';
+import { orderRoutes } from './modules/orders/routes.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerDocs } from './plugins/docs.ts';
 
@@ -93,6 +94,7 @@ export async function buildApp(deps: AppDeps) {
   await registerAuth(app, deps.jwtSecret);
   await app.register(healthRoutes, { checks: deps.checks });
   await app.register(authRoutes, { db: deps.db });
+  await app.register(orderRoutes, { db: deps.db });
   if (deps.evalHooks) await app.register(evalRoutes, { db: deps.db });
 
   return app;
