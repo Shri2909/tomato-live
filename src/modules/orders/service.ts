@@ -12,6 +12,23 @@ import { checkTransition } from './transitions.ts';
 
 const uuid = z.uuid();
 
+/**
+ * Fingerprint of the body as the caller sent it, unknown fields included. Object keys are sorted, so
+ * only key order and spacing may differ between a request and its retry.
+ */
+export function hashBody(body: unknown): string {
+  const sortKeys = (_key: string, value: unknown) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value;
+  try {
+    return createHash('sha256').update(JSON.stringify(body ?? null, sortKeys)).digest('hex');
+  } catch (error) {
+    if (error instanceof RangeError) throw new AppError(400, 'VALIDATION_ERROR', 'Body is nested too deeply');
+    throw error;
+  }
+}
+
 function replay(stored: { request_hash: string; response: OrderJson }, hash: string): OrderJson {
   if (stored.request_hash !== hash) {
     throw new AppError(422, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was used with a different request');
@@ -20,8 +37,13 @@ function replay(stored: { request_hash: string; response: OrderJson }, hash: str
 }
 
 /** One order per customer and key, however often and however fast it is sent. */
-export async function createOrder(pool: pg.Pool, customerId: string, key: string, input: NewOrder): Promise<OrderJson> {
-  const hash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+export async function createOrder(
+  pool: pg.Pool,
+  customerId: string,
+  key: string,
+  input: NewOrder,
+  hash: string,
+): Promise<OrderJson> {
   const stored = await repo.findKey(pool, customerId, key);
   if (stored) return replay(stored, hash);
 

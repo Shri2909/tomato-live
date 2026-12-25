@@ -10,3 +10,6 @@ Real problems met while building: symptom, cause, fix.
 | 25 Dec | Some errors came back as `{error,message,statusCode}`, not our format | Fastify answers broken requests, timeouts and requests during shutdown itself, outside the error handler | Own `clientErrorHandler`, and our own 503 while draining; covered by tests |
 | 25 Dec | `npm test` ran test files belonging to third-party code kept in the folder | Vitest searches the whole project by default | `vitest.config.ts` limits it to `test/` |
 | 25 Dec | `/docs` showed no example for the status change body | An example attached to the whole object was dropped from the generated document | Put the examples on the fields; covered by a test |
+| 25 Dec | Half an emoji in an item name or cancel reason gave 500 | The database refuses a lone surrogate in JSON; we only handled the NUL errors | Check the text on the way in; covered by tests |
+| 25 Dec | The same key with a changed body could replay the first order | The hash was taken after unknown fields were dropped | Hash the body as sent, with sorted keys; covered by tests |
+| 25 Dec | With a frozen database, requests were never answered | All query timeouts were enforced by the database itself | `query_timeout` on the pool, and close the connection rather than roll back; covered by tests through a proxy |

@@ -177,6 +177,16 @@ describe('status changes', () => {
   });
 });
 
+describe('cancel reason', () => {
+  it('refuses half an emoji and leaves the order as it was', async () => {
+    const who = await t.actors();
+    const id = await orderIn('PLACED', who);
+    const response = await send(id, 'customer', who.customer, { status: 'CANCELLED', reason: 'a\ud800b' });
+    expectError(response, 400, 'VALIDATION_ERROR');
+    expect((await row(id)).status).toBe('PLACED');
+  });
+});
+
 describe('GET /api/orders/:id', () => {
   it('shows the order to its customer, restaurant, rider and an admin', async () => {
     const who = await t.actors();

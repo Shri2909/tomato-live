@@ -47,6 +47,8 @@ Creating an order: return the stored answer if the key is known; otherwise take 
 | Decision | Why | Cost |
 |---|---|---|
 | A repeat that arrives while the first is running gets 409, not a wait | It holds no database connection while waiting | The caller has to send it again |
+| A retry must send the same body: the hash covers every field, ignored ones too | "Different body" then means what it says | Respelling a field or writing out a default is refused with 422 |
+| Queries give up after 7 s on the app's side | The database's own timeouts cannot fire if it stops answering | A 503 may come after the work was done; creation is safe to repeat |
 | The stored answer is replayed as it was | A repeat means the same request, so it gets the same answer | It can show an older status |
 | Migrations run at startup | The host's free plan has no one-off jobs or shell | Slightly slower boot; instances wait on a lock |
 | `/health` does no I/O | A database blip should not make the host restart the service | Dependency state is only on `/health/ready` |

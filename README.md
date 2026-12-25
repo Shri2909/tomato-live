@@ -59,15 +59,15 @@ The brief gives no order body, so only `restaurant_id` (or `restaurantId`) is re
 | `items[].qty` (or `quantity`) | `1` | whole number, 1 to 100 |
 | `delivery_location` (or `dropoff`, `location`) | the restaurant's position | both `lat`/`latitude` and `lng`/`longitude`/`lon` |
 
-Anything sent is checked (400 if wrong); unknown fields are ignored. The server computes `total` as the sum of price × quantity, so a `total` in the request is ignored.
+The fields above are checked when sent (400 if wrong, including text that holds a NUL or half an emoji). Unknown and misspelled fields are not checked, only ignored (see Known limits). `dropoff` and `location` are read only when `delivery_location` is missing or `{}`. The server computes `total` as the sum of price × quantity, so a `total` in the request is ignored.
 
 **Repeats.** `Idempotency-Key` is required (1 to 200 characters, bare or quoted) and belongs to one customer.
 
 | Request | Answer |
 |---|---|
-| Same key, same order | the stored first 201, even if the order has moved on since |
+| Same key, same body (key order and spacing aside) | the stored first 201, even if the order has moved on since |
 | Same key while the first is still running | 409 `IDEMPOTENCY_KEY_IN_PROGRESS`, send it again shortly |
-| Same key, different order | 422 `IDEMPOTENCY_KEY_REUSED` |
+| Same key, any other difference, even in an ignored field | 422 `IDEMPOTENCY_KEY_REUSED` |
 | Same key after a request that failed | treated as new |
 
 **Status changes.** Anything not in this table is refused.
@@ -81,6 +81,8 @@ Anything sent is checked (400 if wrong); unknown fields are ignored. The server 
 | `CANCELLED` | `PLACED` | the order's customer or restaurant, admin |
 | `CANCELLED` | `ACCEPTED`, `READY` | the order's restaurant, admin |
 | `CANCELLED` | `PICKED_UP` | admin |
+
+A 503 does not say whether the work was done. Sending the same create again with the same key is safe: it returns the order already made, or makes it. A status change sent again answers 409 naming the current status if the first one went through.
 
 Sending the current status again is 409 `ILLEGAL_TRANSITION`, naming that status. Delivering or cancelling frees the rider's slot and closes open offers. A cancelled paid order is not refunded (payments are a mock).
 
@@ -118,6 +120,7 @@ New riders are offline until they send a location.
 ## Known limits
 - **A login flood can lock out real users.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. There is no per-IP or per-account limit, because either could lock out legitimate users who share an address or a demo account. Other endpoints do not use this queue, but a flood still uses CPU they need.
 - **The customer sets the prices.** There is no menu, so item prices come from the request and a customer can choose their own total. A real system would look prices up on the server.
+- **Misspelled fields are accepted.** The brief gives no order body, so unknown fields are ignored rather than refused. `"item"` for `"items"`, or `"Price"` for `"price"`, gives a 201 with the defaults, and `"address"` delivers to the restaurant. Check `total` and `delivery_location` in the answer.
 - **Idempotency keys never expire**, so the table grows by one row per order.
 - **A token outlives its user.** Placing an order with the token of a deleted user answers 500.
 
@@ -129,3 +132,4 @@ New riders are offline until they send a location.
 | 25 Dec | Claude Code: tested the first two modules, compared login limiting options, fixed stalled-request handling | Questioned a login queue I had not asked for and kept it after comparing options; required a failing test before the fix |
 | 25 Dec | Claude Code: deployment instructions, diagnosed a failed first deploy, checked the live service | Created the Render services myself and fixed the database address |
 | 25 Dec | Claude Code: orders and state machine (plan, self-review of the plan, tests, code, docs) | Reviewed the plan over several rounds; decided the duplicate-request answers, who may cancel, and to keep client prices as a known limit; asked for proof against a real database, and had the three left-out delivery aliases added |
+| 25 Dec | Claude Code: probed the orders module over real HTTP, fixed five of the problems found | Told it not to trust its own earlier report; chose what to fix, kept unknown fields accepted, and asked what a timeout after a commit does, with proof |

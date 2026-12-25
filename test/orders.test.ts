@@ -122,6 +122,26 @@ describe('POST /api/orders', () => {
     expect(response.json().delivery_location).toEqual({ lat: 13.01, lng: 77.61 });
   });
 
+  it.each([
+    ['half an emoji', 'Pizza \ud83c'],
+    ['the other half', '\udf55'],
+  ])('refuses %s in an item name and stores nothing', async (_name, name) => {
+    const { restaurant, place, orders } = await setup();
+    expectError(await place({ restaurant_id: restaurant, items: [{ name }] }), 400, 'VALIDATION_ERROR');
+    expect(await orders()).toBe(0);
+  });
+
+  it.each([
+    ['text under an unused name', { delivery_location: { lat: 13.01, lng: 77.61 }, location: 'MG Road' }],
+    ['null under an unused name', { delivery_location: { lat: 13.01, lng: 77.61 }, dropoff: null }],
+    ['an empty delivery_location', { delivery_location: {}, dropoff: { lat: 13.01, lng: 77.61 } }],
+  ])('ignores %s', async (_name, sent) => {
+    const { restaurant, place } = await setup();
+    const response = await place({ restaurant_id: restaurant, ...sent });
+    expect(response.statusCode).toBe(201);
+    expect(response.json().delivery_location).toEqual({ lat: 13.01, lng: 77.61 });
+  });
+
   it('leaves nothing behind when it fails halfway, and the same key then works', async () => {
     const { place, basic, orders } = await setup();
     const key = randomUUID();
@@ -159,21 +179,45 @@ describe('Idempotency-Key', () => {
     expectError(await place(basic, 'k'.repeat(201)), 400, 'VALIDATION_ERROR');
   });
 
-  it('replays the first answer for the same body, however it is written', async () => {
+  it('replays the first answer for the same body, whatever the key order or quoting', async () => {
     const { restaurant, place, basic, orders } = await setup();
     const key = randomUUID();
     const first = await place(basic, key);
-    const again = {
-      total: 999,
-      delivery_location: { longitude: NEAR.lng, latitude: NEAR.lat },
-      items: [{ quantity: 2, price: 200, name: 'Pizza' }],
-      restaurantId: restaurant.toUpperCase(),
+    const reordered = {
+      delivery_location: { lng: NEAR.lng, lat: NEAR.lat },
+      items: [{ qty: 2, price: 200, name: 'Pizza' }],
+      restaurant_id: restaurant,
     };
-    for (const response of [await place(basic, key), await place(again, key), await place(basic, `"${key}"`)]) {
+    for (const response of [await place(basic, key), await place(reordered, key), await place(basic, `"${key}"`)]) {
       expect(response.statusCode).toBe(201);
       expect(response.body).toBe(first.body);
     }
     expect(await orders()).toBe(1);
+  });
+
+  it.each([
+    ['an unknown field', { address: 'B' }],
+    ['the ignored total', { total: 999 }],
+    ['an unknown item field', { items: [{ name: 'Pizza', price: 200, qty: 2, note: 'no onion' }] }],
+    ['an unknown location field', { delivery_location: { ...NEAR, floor: 2 } }],
+    ['a field written under another name', { items: [{ name: 'Pizza', price: 200, quantity: 2 }] }],
+  ])('answers 422 when the body differs only in %s', async (_name, change) => {
+    const { place, basic, orders } = await setup();
+    const key = randomUUID();
+    await place({ ...basic, address: 'A' }, key);
+    expectError(await place({ ...basic, address: 'A', ...change }, key), 422, 'IDEMPOTENCY_KEY_REUSED');
+    expect(await orders()).toBe(1);
+  });
+
+  it('does not fail on an unknown field nested very deep', async () => {
+    const { restaurant, customer } = await setup();
+    const response = await t.app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { ...t.bearer(customer, 'customer'), 'idempotency-key': randomUUID(), 'content-type': 'application/json' },
+      payload: `{"restaurant_id":"${restaurant}","x":${'['.repeat(20_000)}${']'.repeat(20_000)}}`,
+    });
+    expect([201, 400]).toContain(response.statusCode);
   });
 
   it('replays what it stored, not the order as it is now', async () => {

@@ -2,10 +2,34 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import type pg from 'pg';
 import { z } from 'zod';
 import { errorSchema } from '../../errors.ts';
+import { findUsersByEmail } from '../auth/repo.ts';
+import { DEMO_ACCOUNTS } from '../auth/seed.ts';
 import { orderBody, orderSchema, parseIdempotencyKey, statusBody } from './schema.ts';
-import { changeStatus, createOrder, readOrder } from './service.ts';
+import { changeStatus, createOrder, hashBody, readOrder } from './service.ts';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Taken before validation, which drops unknown fields. */
+    bodyHash: string;
+  }
+}
+
+const DEMO_RESTAURANT_EMAIL = DEMO_ACCOUNTS.find((account) => account.role === 'restaurant')!.email;
+
+/** So the example in /docs works as sent. A placeholder if there is no demo restaurant. */
+async function demoRestaurantId(db: pg.Pool): Promise<string> {
+  try {
+    const found = (await findUsersByEmail(db, [DEMO_RESTAURANT_EMAIL]))[0];
+    return found?.id ?? '00000000-0000-0000-0000-000000000000';
+  } catch {
+    return '00000000-0000-0000-0000-000000000000';
+  }
+}
 
 export const orderRoutes: FastifyPluginAsyncZod<{ db: pg.Pool }> = async (app, { db }) => {
+  app.decorateRequest('bodyHash', '');
+  const exampleRestaurant = await demoRestaurantId(db);
+
   app.post(
     '/api/orders',
     {
@@ -17,16 +41,20 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: pg.Pool }> = async (app, {
           '409 IDEMPOTENCY_KEY_IN_PROGRESS; 422 IDEMPOTENCY_KEY_REUSED. Repeating a key with the same ' +
           'body returns the first 201 answer.',
         // Optional here so that a missing key gets its own error code, from the handler.
-        headers: z.object({
-          'Idempotency-Key': z.string().optional().describe('Required. Unique per order, 1 to 200 characters.'),
-        }),
-        body: orderBody,
+        // "required" is for /docs only, like the one on the body.
+        headers: z
+          .object({ 'Idempotency-Key': z.string().optional().describe('Unique per order, 1 to 200 characters.') })
+          .meta({ required: ['Idempotency-Key'] }),
+        body: orderBody(exampleRestaurant),
         response: { 201: orderSchema, 400: errorSchema, 404: errorSchema, 409: errorSchema, 422: errorSchema, 503: errorSchema },
+      },
+      preValidation: async (request) => {
+        request.bodyHash = hashBody(request.body);
       },
     },
     async (request, reply) => {
       const key = parseIdempotencyKey((request.headers as Record<string, string | undefined>)['idempotency-key']);
-      const order = await createOrder(db, request.user.sub, key, request.body);
+      const order = await createOrder(db, request.user.sub, key, request.body, request.bodyHash);
       request.log.info({ orderId: order.id }, 'order placed');
       return reply.code(201).send(order);
     },

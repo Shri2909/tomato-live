@@ -44,6 +44,7 @@ const UNAVAILABLE_MESSAGES = [
   'Connection terminated',
   "Stream isn't writeable",
   'Command timed out',
+  'Query read timeout',
   'max retries per request',
 ];
 
