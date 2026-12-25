@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyBaseLogger, type FastifyReply } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type pg from 'pg';
+import { clientErrorHandler } from './client-errors.ts';
 import { AppError, describeError, errorBody } from './errors.ts';
 import { authRoutes } from './modules/auth/routes.ts';
 import { evalRoutes } from './modules/eval/routes.ts';
@@ -38,6 +39,9 @@ export async function buildApp(deps: AppDeps) {
     loggerInstance: deps.logger,
     genReqId: () => randomUUID(),
     bodyLimit: 64 * 1024,
+    // Fastify's own answers for these two have a different error shape.
+    clientErrorHandler: clientErrorHandler(deps.logger),
+    return503OnClosing: false,
     // Errors raised before routing (such as a malformed URL) skip the error handler.
     frameworkErrors: (error, _request, reply) => {
       const { status, code, message } = describeError(error);
@@ -73,8 +77,13 @@ export async function buildApp(deps: AppDeps) {
     // Browsers ignore this over plain HTTP, so local development is unaffected.
     reply.header('strict-transport-security', 'max-age=31536000');
   });
+  let draining = false;
+  app.addHook('onRequest', async () => {
+    if (draining) throw new AppError(503, 'UNAVAILABLE', 'Shutting down, try again');
+  });
   // Closing stops Node's timeout checks and waits for every open connection, so cut what is left.
   app.addHook('preClose', async () => {
+    draining = true;
     setTimeout(() => app.server.closeAllConnections(), deps.shutdownGraceMs ?? 5_000).unref();
   });
   const close = deps.close;
