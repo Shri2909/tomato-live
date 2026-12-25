@@ -65,7 +65,10 @@ const notFound = () => new AppError(404, 'NOT_FOUND', 'Offer not found');
 const expired = () => new AppError(409, 'OFFER_EXPIRED', 'This offer has expired');
 const unavailable = () => new AppError(409, 'OFFER_NOT_AVAILABLE', 'This order is no longer available');
 
-/** A repeat by the same rider is answered like the first. A refusal changes nothing. */
+/**
+ * A repeat by the same rider is answered like the first. A refusal changes nothing.
+ * "changed" is the order, when this call is the one that assigned it.
+ */
 export async function acceptOffer(pool: pg.Pool, riderId: string, offerId: string) {
   const found = await repo.findOffer(pool, offerId);
   // Another rider's offer looks exactly like one that does not exist.
@@ -76,11 +79,12 @@ export async function acceptOffer(pool: pg.Pool, riderId: string, offerId: strin
     await lockOrder(client, found.order_id);
     // Read again: it may have expired, been revoked or been accepted while we waited.
     const { status } = (await repo.findOffer(client, offerId))!;
-    if (status === 'ACCEPTED' || status === 'COMPLETED') return accepted;
+    if (status === 'ACCEPTED' || status === 'COMPLETED') return { accepted };
     if (status === 'EXPIRED') throw expired();
     if (status !== 'PENDING') throw unavailable();
     if (!(await repo.markAccepted(client, offerId))) throw expired();
-    if (!(await repo.assignRider(client, found.order_id, riderId))) throw unavailable();
+    const changed = await repo.assignRider(client, found.order_id, riderId);
+    if (!changed) throw unavailable();
     await insertEvent(client, {
       orderId: found.order_id,
       type: 'offer_accepted',
@@ -89,7 +93,7 @@ export async function acceptOffer(pool: pg.Pool, riderId: string, offerId: strin
       actorId: riderId,
       meta: { offer_id: offerId, rider_id: riderId },
     });
-    return accepted;
+    return { accepted, changed };
   });
 }
 

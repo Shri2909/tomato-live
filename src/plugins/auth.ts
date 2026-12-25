@@ -18,6 +18,8 @@ export interface Identity {
 declare module 'fastify' {
   interface FastifyContextConfig {
     access?: Access;
+    /** Also takes the token as ?token=, for clients that cannot set a header. */
+    queryToken?: boolean;
   }
 }
 declare module 'fastify' {
@@ -77,6 +79,10 @@ export async function registerAuth(app: FastifyInstance, secret: string): Promis
     const { url, config } = request.routeOptions;
     if (config.access === 'public' || isDocs(url)) return;
 
+    const { token } = (request.query ?? {}) as { token?: unknown };
+    if (config.queryToken && !request.headers.authorization && typeof token === 'string') {
+      request.headers.authorization = `Bearer ${token}`;
+    }
     const { sub, role } = await authenticate(request);
     if (!config.access?.includes(role)) {
       request.log.warn({ userId: sub, role, route: url }, 'access denied');

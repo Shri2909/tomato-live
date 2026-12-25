@@ -15,6 +15,8 @@ export interface OrderRow {
   delivery_lat: number;
   delivery_lng: number;
   cancel_reason: string | null;
+  version: number;
+  accepted_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }

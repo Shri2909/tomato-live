@@ -2,7 +2,7 @@ import type pg from 'pg';
 import { withTransaction } from '../../db/pool.ts';
 import { AppError } from '../../errors.ts';
 import { parseId } from '../../ids.ts';
-import { insertEvent, lockOrder } from '../orders/repo.ts';
+import { insertEvent, lockOrder, type OrderRow } from '../orders/repo.ts';
 import * as repo from './repo.ts';
 
 export interface Payment {
@@ -16,6 +16,8 @@ export interface Outcome {
   duplicate: boolean;
   /** This call is the one that marked the order paid. */
   paid: boolean;
+  /** The order as this call left it, only when it did. */
+  order?: OrderRow;
 }
 
 const reused = () => new AppError(409, 'EVENT_ID_REUSED', 'This event id was used for another order');
@@ -45,7 +47,8 @@ export async function applyPayment(pool: pg.Pool, { eventId, orderId, amount }: 
     // Already paid under another id: the id is kept, so its repeats are seen, and nothing else changes.
     if (!unpaid) return { duplicate: false, paid: false };
 
-    if (!(await repo.markPaid(client, order.id))) throw new Error('Locked unpaid order could not be marked paid');
+    const updated = await repo.markPaid(client, order.id);
+    if (!updated) throw new Error('Locked unpaid order could not be marked paid');
     await insertEvent(client, {
       orderId: order.id,
       type: 'payment_succeeded',
@@ -54,6 +57,6 @@ export async function applyPayment(pool: pg.Pool, { eventId, orderId, amount }: 
       actorId: null,
       meta: { event_id: eventId, amount: order.total },
     });
-    return { duplicate: false, paid: true };
+    return { duplicate: false, paid: true, order: updated };
   });
 }

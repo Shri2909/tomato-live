@@ -2,6 +2,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import type pg from 'pg';
 import { z } from 'zod';
 import { AppError, errorSchema } from '../../errors.ts';
+import type { Publish } from '../tracking/publish.ts';
 import { eventEnvelope, PAYMENT_SUCCEEDED, paymentData, paymentEvent, received } from './schema.ts';
 import { applyPayment } from './service.ts';
 import { checkSignature } from './signature.ts';
@@ -21,7 +22,10 @@ function parseJson(raw: Buffer): unknown {
   }
 }
 
-export const paymentRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; secret: string }> = async (app, { db, secret }) => {
+export const paymentRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; secret: string; publish?: Publish }> = async (
+  app,
+  { db, secret, publish },
+) => {
   // The signature covers the exact bytes sent, so in this plugin alone nothing parses the body.
   app.removeAllContentTypeParsers();
   app.addContentTypeParser('*', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
@@ -72,7 +76,8 @@ export const paymentRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; secret: string 
       const details = { eventId, orderId: data.order_id, amount: data.amount };
 
       try {
-        const outcome = await applyPayment(db, details);
+        const { order, ...outcome } = await applyPayment(db, details);
+        if (order) publish?.(order);
         request.log.info({ ...details, ...outcome }, 'payment received');
         return { received: true as const, ...(outcome.duplicate ? { duplicate: true as const } : {}) };
       } catch (error) {

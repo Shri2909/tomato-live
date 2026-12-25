@@ -107,7 +107,7 @@ export async function changeStatus(
   orderId: string,
   to: Status,
   reason?: string,
-): Promise<OrderJson> {
+): Promise<repo.OrderRow> {
   const id = parseId(orderId);
   return withTransaction(pool, async (client) => {
     const order = ownOrder(await repo.lockOrder(client, id), caller);
@@ -133,6 +133,6 @@ export async function changeStatus(
       actorId: caller.sub,
       meta: cancelReason === null ? {} : { reason: cancelReason },
     });
-    return repo.toOrderJson(updated);
+    return updated;
   });
 }

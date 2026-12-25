@@ -3,11 +3,12 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { AppError, errorSchema } from '../../errors.ts';
 import { parseId } from '../../ids.ts';
+import type { Publish } from '../tracking/publish.ts';
 import { acceptOffer, listOffers } from './offers.ts';
 
 const offerList = z.object({ offers: z.array(z.object({ offer_id: z.string(), order_id: z.string() })) });
 
-export const dispatchRoutes: FastifyPluginAsyncZod<{ db: pg.Pool }> = async (app, { db }) => {
+export const dispatchRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; publish?: Publish }> = async (app, { db, publish }) => {
   app.get(
     '/api/riders/:id/offers',
     {
@@ -51,7 +52,9 @@ export const dispatchRoutes: FastifyPluginAsyncZod<{ db: pg.Pool }> = async (app
     async (request) => {
       const riderId = parseId(request.params.id).toLowerCase();
       if (riderId !== request.user.sub) throw new AppError(403, 'FORBIDDEN', 'These are not your offers');
-      return acceptOffer(db, riderId, parseId(request.params.offerId).toLowerCase());
+      const { accepted, changed } = await acceptOffer(db, riderId, parseId(request.params.offerId).toLowerCase());
+      if (changed) publish?.(changed);
+      return accepted;
     },
   );
 };

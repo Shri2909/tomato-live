@@ -1,4 +1,5 @@
 import type { Redis } from 'ioredis';
+import { riderChannel } from '../tracking/publish.ts';
 
 /** Latest position of each rider. */
 const GEO = 'riders:geo';
@@ -26,6 +27,8 @@ export async function savePing(redis: Redis, riderId: string, { lat, lng }: Poin
     .geoadd(GEO, lng, lat, riderId)
     .zadd(SEEN, now, riderId)
     .sismember(ONLINE, riderId)
+    // To whoever is following an order of this rider. Same round trip.
+    .publish(riderChannel(riderId), JSON.stringify({ lat, lng, at: now }))
     .exec();
   const failed = results!.find(([error]) => error);
   if (failed) throw failed[0]!;
@@ -59,6 +62,23 @@ export async function stillSeen(redis: Redis, riderIds: string[], now = Date.now
   if (riderIds.length === 0) return [];
   const seen = await redis.zmscore(SEEN, ...riderIds);
   return riderIds.filter((_, i) => Number(seen[i]) >= now - OFFLINE_AFTER_MS);
+}
+
+/** Latest position and its time, for those Redis knows. */
+export async function positionsOf(redis: Redis, riderIds: string[]): Promise<Map<string, Point & { at: number }>> {
+  const found = new Map<string, Point & { at: number }>();
+  if (riderIds.length === 0) return found;
+  const [[geoError, points], [seenError, seen]] = (await redis
+    .multi()
+    .geopos(GEO, ...riderIds)
+    .zmscore(SEEN, ...riderIds)
+    .exec()) as [[Error | null, ([string, string] | null)[]], [Error | null, (string | null)[]]];
+  if (geoError || seenError) throw geoError ?? seenError;
+  riderIds.forEach((id, i) => {
+    const point = points[i];
+    if (point && seen[i]) found.set(id, { lng: Number(point[0]), lat: Number(point[1]), at: Number(seen[i]) });
+  });
+  return found;
 }
 
 /** Riders whose last ping is older than 60 s. A batch at a time; the next sweep takes the rest. */

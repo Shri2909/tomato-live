@@ -13,6 +13,8 @@ import { healthRoutes, type HealthChecks } from './modules/health/routes.ts';
 import { locationRoutes } from './modules/locations/routes.ts';
 import { orderRoutes } from './modules/orders/routes.ts';
 import { paymentRoutes } from './modules/payments/routes.ts';
+import { publisher } from './modules/tracking/publish.ts';
+import { trackingRoutes } from './modules/tracking/routes.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerDocs } from './plugins/docs.ts';
 
@@ -29,6 +31,9 @@ export interface AppDeps {
   dispatch?: Partial<DispatchSettings>;
   /** How often silent riders are taken offline. */
   sweepMs?: number;
+  /** How often live streams are checked against the database, and sent a heartbeat. */
+  trackMs?: number;
+  heartbeatMs?: number;
   /** Exposes the unauthenticated test hooks. Off unless asked for. */
   evalHooks?: boolean;
   /** How long a caller has to send a whole request. Does not limit how long a response takes. */
@@ -112,10 +117,17 @@ export async function buildApp(deps: AppDeps) {
     : undefined;
   // Before onClose, which ends the database pool the worker uses.
   if (dispatcher) app.addHook('preClose', dispatcher.close);
-  await app.register(orderRoutes, { db: deps.db, onFreed: dispatcher?.trigger });
-  await app.register(paymentRoutes, { db: deps.db, secret: deps.webhookSecret });
-  await app.register(dispatchRoutes, { db: deps.db });
+  const publish = deps.redis ? publisher(deps.redis, app.log) : undefined;
+  await app.register(orderRoutes, { db: deps.db, onFreed: dispatcher?.trigger, publish });
+  await app.register(paymentRoutes, { db: deps.db, secret: deps.webhookSecret, publish });
+  await app.register(dispatchRoutes, { db: deps.db, publish });
   if (deps.redis) {
+    await app.register(trackingRoutes, {
+      db: deps.db,
+      redis: deps.redis,
+      refreshMs: deps.trackMs,
+      heartbeatMs: deps.heartbeatMs,
+    });
     await app.register(locationRoutes, {
       db: deps.db,
       redis: deps.redis,

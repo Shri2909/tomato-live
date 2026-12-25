@@ -1,7 +1,11 @@
 import { pino, type DestinationStream, type Logger } from 'pino';
 
 /** The tracking stream may carry its token in the URL, so it is cut out of logs. */
-export const scrubUrl = (url: string) => url.replace(/([?&]token=)[^&]*/gi, '$1[redacted]');
+export const scrubUrl = (url: string) =>
+  /\/track\/?\?/i.test(url)
+    ? // The whole query: a parameter name can be percent-encoded and still be read as "token".
+      url.replace(/\?.*$/s, '?[redacted]')
+    : url.replace(/([?&]token=)[^&]*/gi, '$1[redacted]');
 
 export function createLogger(level: string, destination?: DestinationStream): Logger {
   return pino(

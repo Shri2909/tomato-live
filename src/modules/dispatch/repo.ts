@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import type { OrderRow } from '../orders/repo.ts';
 
 type Db = pg.Pool | pg.PoolClient;
 
@@ -99,14 +100,14 @@ export async function markAccepted(client: pg.PoolClient, offerId: string): Prom
   return rowCount === 1;
 }
 
-/** Changes nothing unless the order is still READY with no rider. */
-export async function assignRider(client: pg.PoolClient, orderId: string, riderId: string): Promise<boolean> {
-  const { rowCount } = await client.query(
+/** Changes nothing, and returns nothing, unless the order is still READY with no rider. */
+export async function assignRider(client: pg.PoolClient, orderId: string, riderId: string): Promise<OrderRow | undefined> {
+  const { rows } = await client.query<OrderRow>(
     `UPDATE orders SET rider_id = $2, assigned_at = now(), updated_at = now(), version = version + 1
-     WHERE id = $1 AND status = 'READY' AND rider_id IS NULL`,
+     WHERE id = $1 AND status = 'READY' AND rider_id IS NULL RETURNING *`,
     [orderId, riderId],
   );
-  return rowCount === 1;
+  return rows[0];
 }
 
 export async function dueOffers(db: Db) {
