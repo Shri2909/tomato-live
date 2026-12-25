@@ -1,0 +1,17 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# private notes and third-party research: never publish
+HACKATHON_BRIEF.md
+MODULE_MAP.md
+RESOURCE_LEDGER.md
+CONTRACTS.md
+resources/
+
+# build output
+node_modules/
+dist/
+coverage/
+*.log
