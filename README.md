@@ -163,7 +163,7 @@ New riders are offline until their first location ping.
 | Auth and roles: login, four roles, routes closed by default, seeded accounts, test hook | deployed |
 | Orders and status changes: no duplicates, legal changes only | deployed |
 | Payments: signed webhook, no double effect, accept only after payment | deployed |
-| Rider locations: pings, nearest-rider search, offline after 60 s | built and tested locally, not deployed |
+| Rider locations: pings, nearest-rider search, offline after 60 s | built, tested and deployed |
 | Dispatch, tracking, AI support | not started |
 
 ## Known limits
