@@ -13,6 +13,9 @@ const schema = z.object({
   WEBHOOK_SECRET: z.string().trim().min(1),
   // Seeded at boot. No default: a missing value must stop the server. Login accepts at most 128.
   ADMIN_PASSWORD: z.string().min(15).max(128),
+  // How far from the restaurant a rider is looked for, and how long a READY order is offered.
+  DISPATCH_RADIUS_KM: z.coerce.number().positive().max(100).default(5),
+  DISPATCH_MAX_AGE_MINUTES: z.coerce.number().int().positive().default(15),
   // Compared as text: z.coerce.boolean('false') would be true.
   ENABLE_EVAL_HOOKS: z
     .enum(['true', 'false'])

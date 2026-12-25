@@ -37,6 +37,7 @@ const app = await buildApp({
   db: pool,
   redis,
   evalHooks: config.ENABLE_EVAL_HOOKS,
+  dispatch: { radiusKm: config.DISPATCH_RADIUS_KM, maxAgeMinutes: config.DISPATCH_MAX_AGE_MINUTES },
   checks: { db: () => pool.query('SELECT 1'), redis: () => redis.ping() },
   close: async () => {
     await pool.end();

@@ -33,9 +33,14 @@ const locationBody = z
     return { lat, lng };
   });
 
-export const locationRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; redis: Redis; sweepMs?: number }> = async (
+export const locationRoutes: FastifyPluginAsyncZod<{
+  db: pg.Pool;
+  redis: Redis;
+  sweepMs?: number;
+  onOnline?: () => void;
+}> = async (
   app,
-  { db, redis, sweepMs = 2_000 },
+  { db, redis, sweepMs = 2_000, onOnline },
 ) => {
   const sweep = createSweeper(redis, db);
   let running: Promise<void> | undefined;
@@ -71,7 +76,7 @@ export const locationRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; redis: Redis; 
     async (request) => {
       const riderId = parseId(request.params.id).toLowerCase();
       if (riderId !== request.user.sub) throw new AppError(403, 'FORBIDDEN', 'You can only send your own location');
-      await recordPing(redis, db, riderId, request.body);
+      await recordPing(redis, db, riderId, request.body, onOnline);
       return { ok: true };
     },
   );

@@ -26,7 +26,10 @@ async function demoRestaurantId(db: pg.Pool): Promise<string> {
   }
 }
 
-export const orderRoutes: FastifyPluginAsyncZod<{ db: pg.Pool }> = async (app, { db }) => {
+/** Changes after which a waiting order may get a rider: a new one waits, or a slot is free. */
+const DISPATCH_AFTER = new Set(['READY', 'DELIVERED', 'CANCELLED']);
+
+export const orderRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; onFreed?: () => void }> = async (app, { db, onFreed }) => {
   app.decorateRequest('bodyHash', '');
   const exampleRestaurant = await demoRestaurantId(db);
 
@@ -97,6 +100,8 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: pg.Pool }> = async (app, {
       const { status, reason } = request.body;
       const order = await changeStatus(db, request.user, request.params.id, status, reason);
       request.log.info({ orderId: order.id, status }, 'order status changed');
+      // After the commit, and not waited for: matching never happens inside the request.
+      if (DISPATCH_AFTER.has(status)) onFreed?.();
       return order;
     },
   );

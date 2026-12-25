@@ -24,7 +24,10 @@ export function world(t: TestApp, redis: Redis) {
   const sql = async (text: string, values: unknown[] = []) => (await t.pool.query(text, values)).rows;
 
   const reset = async () => {
-    await sql('TRUNCATE order_events, offers, idempotency_keys, payment_events, orders');
+    // DELETE, not TRUNCATE: a worker may be reading these tables, and TRUNCATE can deadlock with it.
+    for (const table of ['order_events', 'offers', 'idempotency_keys', 'payment_events', 'orders']) {
+      await sql(`DELETE FROM ${table}`);
+    }
     await sql('UPDATE riders SET load = 0');
     await redis.flushall();
   };

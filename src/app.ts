@@ -7,6 +7,7 @@ import { clientErrorHandler } from './client-errors.ts';
 import { AppError, describeError, errorBody } from './errors.ts';
 import { authRoutes } from './modules/auth/routes.ts';
 import { dispatchRoutes } from './modules/dispatch/routes.ts';
+import { createDispatcher, type DispatchSettings } from './modules/dispatch/worker.ts';
 import { evalRoutes } from './modules/eval/routes.ts';
 import { healthRoutes, type HealthChecks } from './modules/health/routes.ts';
 import { locationRoutes } from './modules/locations/routes.ts';
@@ -24,6 +25,8 @@ export interface AppDeps {
   db: pg.Pool;
   /** Rider positions. Without it the location routes are not registered. */
   redis?: Redis;
+  /** Offers orders to riders. Runs only if Redis is given. */
+  dispatch?: Partial<DispatchSettings>;
   /** How often silent riders are taken offline. */
   sweepMs?: number;
   /** Exposes the unauthenticated test hooks. Off unless asked for. */
@@ -104,11 +107,21 @@ export async function buildApp(deps: AppDeps) {
   await registerAuth(app, deps.jwtSecret);
   await app.register(healthRoutes, { checks: deps.checks });
   await app.register(authRoutes, { db: deps.db });
-  await app.register(orderRoutes, { db: deps.db });
+  const dispatcher = deps.redis
+    ? createDispatcher(deps.db, deps.redis, { radiusKm: 5, maxAgeMinutes: 15, ...deps.dispatch }, deps.logger)
+    : undefined;
+  // Before onClose, which ends the database pool the worker uses.
+  if (dispatcher) app.addHook('preClose', dispatcher.close);
+  await app.register(orderRoutes, { db: deps.db, onFreed: dispatcher?.trigger });
   await app.register(paymentRoutes, { db: deps.db, secret: deps.webhookSecret });
   await app.register(dispatchRoutes, { db: deps.db });
   if (deps.redis) {
-    await app.register(locationRoutes, { db: deps.db, redis: deps.redis, sweepMs: deps.sweepMs });
+    await app.register(locationRoutes, {
+      db: deps.db,
+      redis: deps.redis,
+      sweepMs: deps.sweepMs,
+      onOnline: dispatcher?.trigger,
+    });
   }
   if (deps.evalHooks) await app.register(evalRoutes, { db: deps.db });
 
