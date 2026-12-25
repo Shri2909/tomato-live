@@ -1,0 +1,12 @@
+# Local development only. Same major versions as the live host.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: localdev
+      POSTGRES_DB: tomato
+    ports: ['5433:5432']
+  redis:
+    image: valkey/valkey:8-alpine
+    command: ['valkey-server', '--maxmemory-policy', 'noeviction']
+    ports: ['6380:6379']
