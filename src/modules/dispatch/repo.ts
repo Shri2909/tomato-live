@@ -18,14 +18,14 @@ export async function waitingOrders(db: Db, maxAgeMinutes: number) {
   return rows;
 }
 
-/** Of these, the riders with a free slot, in the order given. One with no row is left out. */
-export async function withFreeSlot(db: Db, riderIds: string[]): Promise<string[]> {
-  if (riderIds.length === 0) return [];
-  const { rows } = await db.query<{ id: string }>('SELECT id FROM riders WHERE id = ANY($1::uuid[]) AND load < capacity', [
-    riderIds,
-  ]);
-  const free = new Set(rows.map((row) => row.id));
-  return riderIds.filter((id) => free.has(id));
+/** How many more orders each of these riders can take. Full riders, and ids with no row, are left out. */
+export async function freeSlots(db: Db, riderIds: string[]): Promise<Map<string, number>> {
+  if (riderIds.length === 0) return new Map();
+  const { rows } = await db.query<{ id: string; free: number }>(
+    'SELECT id, capacity - load AS free FROM riders WHERE id = ANY($1::uuid[]) AND load < capacity',
+    [riderIds],
+  );
+  return new Map(rows.map((row) => [row.id, row.free]));
 }
 
 /** Records the event for those orders that do not have one yet, and returns them. */
@@ -50,39 +50,18 @@ export async function ordersPastAge(db: Db, maxAgeMinutes: number): Promise<stri
   return rows.map((row) => row.id);
 }
 
-/** Locks the order, or returns nothing at once if someone else holds it. */
-export async function lockOrderIfFree(client: pg.PoolClient, orderId: string) {
-  const { rows } = await client.query<{ status: string; rider_id: string | null }>(
-    'SELECT status, rider_id FROM orders WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED',
-    [orderId],
-  );
-  return rows[0];
-}
-
-/** Every rider this order has been offered to, and when their last offer ran out. */
-export async function offerHistory(client: pg.PoolClient, orderId: string) {
-  const { rows } = await client.query<{ rider_id: string; status: string; rested: boolean }>(
-    `SELECT rider_id, max(status) FILTER (WHERE status = 'PENDING') AS status,
-            max(expires_at) <= clock_timestamp() - $2 * interval '1 second' AS rested
-     FROM offers WHERE order_id = $1 GROUP BY rider_id ORDER BY max(expires_at)`,
-    [orderId, COOLDOWN_SECONDS],
-  );
-  return rows;
-}
-
-/** False if the rider is full, or has no row. The check and the increment are one statement. */
-export async function takeSlot(client: pg.PoolClient, riderId: string): Promise<boolean> {
-  const { rowCount } = await client.query('UPDATE riders SET load = load + 1 WHERE id = $1 AND load < capacity', [riderId]);
-  return rowCount === 1;
-}
-
-export async function insertOffer(client: pg.PoolClient, orderId: string, riderId: string): Promise<string> {
-  const { rows } = await client.query<{ id: string }>(
-    `INSERT INTO offers (order_id, rider_id, expires_at)
-     VALUES ($1, $2, clock_timestamp() + $3 * interval '1 second') RETURNING id`,
-    [orderId, riderId, OFFER_SECONDS],
-  );
-  return rows[0]!.id;
+/**
+ * Offers a waiting order to one of these riders, in one statement (see migrations/002_offer_order.sql).
+ * Returns the rider, or null if the order no longer waits, is locked, or none of them may take it.
+ */
+export async function offerToOne(db: Db, orderId: string, riderIds: string[]): Promise<string | null> {
+  const { rows } = await db.query<{ rider: string | null }>('SELECT offer_order($1, $2::uuid[], $3, $4) AS rider', [
+    orderId,
+    riderIds,
+    OFFER_SECONDS,
+    COOLDOWN_SECONDS,
+  ]);
+  return rows[0]!.rider;
 }
 
 export async function pendingOffers(db: Db, riderId: string) {

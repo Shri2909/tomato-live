@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listOffers, offerOrder, runPass, stopStale } from '../src/modules/dispatch/offers.ts';
 import { savePing } from '../src/modules/locations/store.ts';
 import { expectError, startApp, type TestApp } from './helpers/app.ts';
@@ -150,6 +150,17 @@ describe('who is next', () => {
     expect(await offeredTo(order)).toEqual([first, second]);
   });
 
+  it('is a rider never offered this order, even once the nearer one has rested', async () => {
+    const who = await w.place();
+    const [first, second] = [await w.rider(1), await w.rider(2)];
+    const order = await w.readyOrder(who);
+    await pass();
+    await lapse(order, 40);
+    await pass();
+
+    expect(await offeredTo(order)).toEqual([first, second]);
+  });
+
   it('is the only rider again, 30 s after their offer lapsed and not before', async () => {
     const who = await w.place();
     const only = await w.rider(1);
@@ -201,5 +212,33 @@ describe('GET /api/riders/:id/offers', () => {
 
     expect((await read(offered)).statusCode).toBe(200);
     expectError(await read(other), 403, 'FORBIDDEN');
+  });
+});
+
+describe('what a pass costs', () => {
+  // On a small server every round trip to the database waits for CPU time, so they are counted.
+  async function roundTrips(work: () => Promise<unknown>) {
+    const query = vi.spyOn(t.pool, 'query');
+    const connect = vi.spyOn(t.pool, 'connect');
+    try {
+      await work();
+      // pool.query takes a connection through connect() itself, so the two are not added up.
+      return { queries: query.mock.calls.length, transactions: connect.mock.calls.length - query.mock.calls.length };
+    } finally {
+      query.mockRestore();
+      connect.mockRestore();
+    }
+  }
+
+  it('is one statement for each offer and nothing for an order no rider can take', async () => {
+    const who = await w.place();
+    await w.rider(1, 2);
+    await w.rider(2, 2);
+    for (let i = 0; i < 12; i++) await w.readyOrder(who, 12 - i);
+    const cost = await roundTrips(pass);
+
+    expect((await w.sql('SELECT count(*)::int AS n FROM offers'))[0].n).toBe(4);
+    // The waiting orders, the free slots, one per offer, and one to record the eight left over.
+    expect(cost).toEqual({ queries: 7, transactions: 0 });
   });
 });

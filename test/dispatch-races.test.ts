@@ -222,6 +222,23 @@ describe('races', () => {
     expect([(await w.order(order)).status, await status(order), await w.load(rider)]).toEqual(['CANCELLED', ['REVOKED'], 0]);
   });
 
+  it('two timers free one slot, not two, of a rider who holds another offer (expire only pending)', async () => {
+    const who = await w.place();
+    const rider = await w.rider(1, 2);
+    const [lapsed, live] = [await w.readyOrder(who), await w.readyOrder(who)];
+    await offerOrder(t.pool, lapsed, [rider]);
+    await offerOrder(t.pool, live, [rider]);
+    await w.sql('UPDATE offers SET expires_at = clock_timestamp() WHERE order_id = $1', [lapsed]);
+    const both = await holding('orders', lapsed, async () => {
+      const pending = Promise.all([expireDue(t.pool), expireDue(t.pool)]);
+      await t.waitForBlocked(2);
+      return { pending };
+    });
+
+    expect((await both.pending).reduce((a, b) => a + b)).toBe(1);
+    expect([await w.load(rider), await status(lapsed), await status(live)]).toEqual([1, ['EXPIRED'], ['PENDING']]);
+  });
+
   it('two timers expire one offer once', async () => {
     const { rider, order } = await offered();
     await lapse();

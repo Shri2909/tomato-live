@@ -18,57 +18,34 @@ export interface PassOptions {
  * is locked by someone else, or none of them may take it.
  */
 export async function offerOrder(pool: pg.Pool, orderId: string, riderIds: string[]): Promise<boolean> {
-  return withTransaction(pool, async (client) => {
-    // The same lock as status changes and accept: nothing changes under us, and a cancel waits.
-    const order = await repo.lockOrderIfFree(client, orderId);
-    if (!order || order.status !== 'READY' || order.rider_id !== null) return false;
-
-    const history = await repo.offerHistory(client, orderId);
-    if (history.some((past) => past.status === 'PENDING')) return false;
-    // Never-offered riders first, nearest first. Then those offered longest ago, once rested.
-    const offered = new Set(history.map((past) => past.rider_id));
-    const near = new Set(riderIds);
-    const candidates = [
-      ...riderIds.filter((id) => !offered.has(id)),
-      ...history.filter((past) => past.rested && near.has(past.rider_id)).map((past) => past.rider_id),
-    ];
-
-    for (const riderId of candidates) {
-      if (!(await repo.takeSlot(client, riderId))) continue;
-      const offerId = await repo.insertOffer(client, orderId, riderId);
-      await insertEvent(client, {
-        orderId,
-        type: 'offer_created',
-        from: null,
-        to: null,
-        actorId: null,
-        meta: { offer_id: offerId, rider_id: riderId },
-      });
-      return true;
-    }
-    return false;
-  });
+  return (await repo.offerToOne(pool, orderId, riderIds)) !== null;
 }
 
 /** One look at every waiting order, oldest first. */
 export async function runPass(pool: pg.Pool, redis: Redis, options: PassOptions): Promise<void> {
   const waiting = await repo.waitingOrders(pool, options.maxAgeMinutes);
+  // Read once per restaurant, not once per order. Free slots are counted down as offers are made;
+  // if the count is out of date, the offer itself still checks the rider's capacity.
   const nearby = new Map<string, string[]>();
+  const free = new Map<string, number>();
   const nobody: string[] = [];
   for (const order of waiting) {
     let riders = nearby.get(order.restaurant_id);
     if (!riders) {
       riders = await nearbyRiders(redis, order, options.radiusKm);
       nearby.set(order.restaurant_id, riders);
+      const unknown = riders.filter((id) => !free.has(id));
+      const slots = await repo.freeSlots(pool, unknown);
+      for (const id of unknown) free.set(id, slots.get(id) ?? 0);
     }
-    // Asked again for each order: the one before may have filled a rider.
-    const free = await repo.withFreeSlot(pool, riders);
-    if (free.length === 0) {
+    const able = riders.filter((id) => free.get(id)! > 0);
+    if (able.length === 0) {
       nobody.push(order.id);
       continue;
     }
     try {
-      await offerOrder(pool, order.id, free);
+      const rider = await repo.offerToOne(pool, order.id, able);
+      if (rider) free.set(rider, free.get(rider)! - 1);
     } catch (error) {
       options.onError?.(error, order.id);
     }

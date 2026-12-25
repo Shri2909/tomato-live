@@ -41,7 +41,7 @@ const failure = (promise: Promise<unknown>) =>
 describe('migrations', () => {
   it('apply once when two instances start together, and are safe to rerun', async () => {
     const results = await Promise.all([migrate(url), migrate(url)]);
-    expect(results.flat()).toEqual(['001_init.sql']);
+    expect(results.flat()).toEqual(['001_init.sql', '002_offer_order.sql']);
     expect(await migrate(url)).toEqual([]);
     pool = createPool(url, log);
     const tables = await pool.query("SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public'");
