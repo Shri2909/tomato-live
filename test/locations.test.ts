@@ -122,15 +122,19 @@ describe('POST /api/riders/:id/location', () => {
 
   it('marks the rider online, and does not write to the database again while they stay online', async () => {
     const { rider } = await t.actors();
-    const read = async () =>
-      (await t.pool.query('SELECT is_online, offline_since, xmin::text AS written FROM riders WHERE id = $1', [rider]))
-        .rows[0];
-    await ping(rider, NEAR);
-    const first = await read();
-    await ping(rider, north(1));
-
-    expect(first).toMatchObject({ is_online: true, offline_since: null });
-    expect((await read()).written).toBe(first.written);
+    const spy = vi.spyOn(t.pool, 'query');
+    // Only the ping's own write: the app's timers query this pool too.
+    const writes = () => spy.mock.calls.filter(([sql]) => String(sql).startsWith('UPDATE riders SET is_online = true')).length;
+    try {
+      await ping(rider, NEAR);
+      expect(writes()).toBe(1);
+      await ping(rider, north(1));
+      await ping(rider, north(2));
+      expect(writes()).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await riderRow(rider)).toMatchObject({ is_online: true, offline_since: null });
   });
 
   it('does not answer ok if Redis could not store the position', async () => {
@@ -159,6 +163,21 @@ describe('nearest riders', () => {
     await at(outside, 6);
 
     expect(await nearbyRiders(redis, NEAR, 5)).toEqual([near, far]);
+  });
+
+  it('orders them by distance, whichever side of the point they are on', async () => {
+    // Every direction, at distances unrelated to the direction and to the order they are added in.
+    const riders = Array.from({ length: 24 }, (_, i) => ({ id: randomUUID(), km: 0.2 + ((i * 7) % 24) * 0.19 }));
+    for (const [i, { id, km }] of riders.entries()) {
+      const angle = (i * 2 * Math.PI) / riders.length;
+      await savePing(redis, id, {
+        lat: NEAR.lat + (km * Math.cos(angle)) / 111.32,
+        lng: NEAR.lng + (km * Math.sin(angle)) / (111.32 * Math.cos((NEAR.lat * Math.PI) / 180)),
+      });
+    }
+
+    const nearestFirst = [...riders].sort((a, b) => a.km - b.km).map((rider) => rider.id);
+    expect(await nearbyRiders(redis, NEAR, 5)).toEqual(nearestFirst);
   });
 
   it('leaves out a rider silent for more than 60 s, even before the sweep', async () => {
