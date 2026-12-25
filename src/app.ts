@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyBaseLogger, type FastifyReply } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import { describeError, errorBody } from './errors.ts';
+import { AppError, describeError, errorBody } from './errors.ts';
 import { healthRoutes, type HealthChecks } from './modules/health/routes.ts';
+import { registerAuth } from './plugins/auth.ts';
 import { registerDocs } from './plugins/docs.ts';
 
 export interface AppDeps {
   logger: FastifyBaseLogger;
   checks: HealthChecks;
+  jwtSecret: string;
   /** Releases database and Redis connections after in-flight requests finish. */
   close?: () => Promise<void>;
 }
@@ -32,6 +34,8 @@ export async function buildApp(deps: AppDeps) {
     const { status, code, message } = describeError(error);
     if (status >= 500) request.log.error({ err: error }, 'request failed');
     else request.log.info({ code, reason: message }, 'request rejected');
+    if (error instanceof AppError) reply.headers(error.headers);
+    if (status === 401) reply.header('www-authenticate', 'Bearer');
     return reply.code(status).send(errorBody(code, message));
   });
   app.setNotFoundHandler((_request, reply) => reply.code(404).send(errorBody('NOT_FOUND', 'Route not found')));
@@ -47,11 +51,14 @@ export async function buildApp(deps: AppDeps) {
   app.addHook('onSend', async (_request, reply) => {
     reply.header('x-content-type-options', 'nosniff');
     reply.header('cache-control', 'no-store');
+    // Browsers ignore this over plain HTTP, so local development is unaffected.
+    reply.header('strict-transport-security', 'max-age=31536000');
   });
   const close = deps.close;
   if (close) app.addHook('onClose', close);
 
   await registerDocs(app);
+  await registerAuth(app, deps.jwtSecret);
   await app.register(healthRoutes, { checks: deps.checks });
 
   return app;

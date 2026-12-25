@@ -17,13 +17,14 @@ const failWith = (code: string) => Object.assign(new Error('secret database deta
 let app: Awaited<ReturnType<typeof buildApp>>;
 
 beforeAll(async () => {
-  app = await buildApp({ logger: createLogger('info', sink), checks });
+  app = await buildApp({ logger: createLogger('info', sink), checks, jwtSecret: 'x'.repeat(32) });
   // Test-only routes: they inherit the root parser, validators and error handler.
-  app.post('/t/echo', { schema: { body: z.object({ n: z.number().optional() }) } }, async (request) => request.body);
-  app.get('/t/fail/:code', async (request) => {
+  const config = { access: 'public' as const };
+  app.post('/t/echo', { config, schema: { body: z.object({ n: z.number().optional() }) } }, async (request) => request.body);
+  app.get('/t/fail/:code', { config }, async (request) => {
     throw failWith((request.params as { code: string }).code);
   });
-  app.get('/t/strip', { schema: { response: { 200: z.object({ id: z.string() }) } } }, async () => ({
+  app.get('/t/strip', { config, schema: { response: { 200: z.object({ id: z.string() }) } } }, async () => ({
     id: '1',
     password_hash: 'leak',
   }));
@@ -47,6 +48,7 @@ describe('one error format', () => {
     ['lock timeout', () => app.inject('/t/fail/55P03'), 503, 'UNAVAILABLE'],
     ['database down', () => app.inject('/t/fail/ECONNREFUSED'), 503, 'UNAVAILABLE'],
     ['bug', () => app.inject('/t/fail/XX000'), 500, 'INTERNAL'],
+    ['unstorable text', () => app.inject('/t/fail/22021'), 400, 'VALIDATION_ERROR'],
   ])('%s', async (_name, send, status, code) => {
     const response = await send();
     expect(response.statusCode).toBe(status);
@@ -72,6 +74,7 @@ describe('responses and docs', () => {
     expect(response.json()).toEqual({ ok: true });
     expect(response.headers['x-content-type-options']).toBe('nosniff');
     expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.headers['strict-transport-security']).toBe('max-age=31536000');
     expect((await app.inject('/health/ready')).statusCode).toBe(200);
   });
 

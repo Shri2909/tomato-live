@@ -5,12 +5,14 @@ import { z } from 'zod';
 export class AppError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly headers: Record<string, string>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, headers: Record<string, string> = {}) {
     super(message);
     this.name = 'AppError';
     this.status = status;
     this.code = code;
+    this.headers = headers;
   }
 }
 
@@ -32,6 +34,8 @@ const CODE_BY_STATUS: Record<number, string> = {
 };
 
 const CONFLICT_SQLSTATES = new Set(['23505', '23514']);
+// A NUL byte or a broken character in caller-supplied text.
+const BAD_TEXT_SQLSTATES = new Set(['22021', '22P05']);
 // Lock/statement timeout, serialization failure, deadlock, server shutting down or full.
 const BUSY_SQLSTATES = new Set(['55P03', '57014', '40001', '40P01', '53300', '57P01', '57P03']);
 const NETWORK_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'EAI_AGAIN']);
@@ -68,6 +72,9 @@ export function describeError(error: unknown): { status: number; code: string; m
   if (isUnavailable(error)) return { status: 503, code: 'UNAVAILABLE', message: 'Temporarily unavailable, try again' };
 
   const { code, statusCode, message } = error as { code?: string; statusCode?: number; message?: string };
+  if (code && BAD_TEXT_SQLSTATES.has(code)) {
+    return { status: 400, code: 'VALIDATION_ERROR', message: 'Text contains characters that cannot be stored' };
+  }
   if (code && CONFLICT_SQLSTATES.has(code)) {
     return { status: 409, code: 'CONFLICT', message: 'The request conflicts with the current state' };
   }

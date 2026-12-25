@@ -30,6 +30,7 @@ await waitForRedis(redis, 3_000).catch(() => log.warn('redis not ready, starting
 
 const app = await buildApp({
   logger: log,
+  jwtSecret: config.JWT_SECRET,
   checks: { db: () => pool.query('SELECT 1'), redis: () => redis.ping() },
   close: async () => {
     await pool.end();
