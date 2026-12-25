@@ -2,6 +2,8 @@
 
 Order dispatch and live tracking backend.
 
+**Live:** https://tomato-live-9em7.onrender.com ([API docs](https://tomato-live-9em7.onrender.com/docs)), on Render's free plan, so the first request after a quiet period may be slow.
+
 ## Setup
 Needs Node 26 and Docker.
 
@@ -60,8 +62,8 @@ New riders are offline until they send a location.
 ## Feature status
 | Area | Status |
 |---|---|
-| Foundation: config, errors, logging, docs, health, migrations | done locally, not deployed |
-| Auth and roles: login, four roles, routes closed by default, seeded accounts, test hook | done locally, not deployed |
+| Foundation: config, errors, logging, docs, health, migrations | deployed |
+| Auth and roles: login, four roles, routes closed by default, seeded accounts, test hook | deployed |
 | Orders, locations, dispatch, tracking, payments, AI support | not started |
 
 ## Known limits
@@ -73,3 +75,4 @@ New riders are offline until they send a location.
 | 25 Dec | Claude Code: research notes, design plan, project foundation | |
 | 25 Dec | Claude Code: login and roles (plan, audit of the plan, code, tests, docs) | Asked for an audit of the plan before approving it; chose to publish the demo admin password |
 | 25 Dec | Claude Code: tested the first two modules, compared login limiting options, fixed stalled-request handling | Questioned a login queue I had not asked for and kept it after comparing options; required a failing test before the fix |
+| 25 Dec | Claude Code: deployment instructions, diagnosed a failed first deploy, checked the live service | Created the Render services myself and fixed the database address |
