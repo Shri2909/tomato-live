@@ -225,7 +225,7 @@ New riders are offline until their first location ping.
 | Payments: signed webhook, no double effect, accept only after payment | deployed |
 | Rider locations: pings, nearest-rider search, offline after 60 s | built, tested and deployed |
 | Dispatch: offers, 30 s accept, capacity, retries | built, tested and deployed; slow under load on the free instance, see Known limits |
-| Live tracking: status, rider position and ETA over SSE | built and tested; not deployed yet |
+| Live tracking: status, rider position and ETA over SSE | built and tested; deployed, checked on live with one order |
 | AI support | not started |
 
 ## Known limits
