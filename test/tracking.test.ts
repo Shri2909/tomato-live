@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import { createLogger, scrubUrl } from '../src/logger.ts';
+import { createRedis } from '../src/redis.ts';
 import { sign } from '../src/modules/payments/signature.ts';
 import { NEAR, startApp, WEBHOOK_SECRET, type TestApp } from './helpers/app.ts';
 import { north, startValkey, world } from './helpers/dispatch.ts';
@@ -460,29 +461,20 @@ describe('when something fails', () => {
   it('refuses a stream still opening when shutdown begins', async () => {
     const who = await w.place();
     const orderId = await place(who);
-    const { app, url } = await second({ shutdownGraceMs: 60_000 });
-    const blocker = await t.pool.connect();
-    let opening: Promise<Stream>;
-    let closing: Promise<unknown>;
-    try {
-      await blocker.query('BEGIN');
-      await blocker.query('LOCK TABLE restaurants IN ACCESS EXCLUSIVE MODE');
-      opening = subscribe(`${url}/api/orders/${orderId}/track`, t.bearer(who.customer, 'customer'));
-      await t.waitForBlocked(1);
-      closing = app.close();
-      await sleep(100);
-      await blocker.query('COMMIT');
-    } finally {
-      blocker.release();
-    }
+    // With Redis away, opening a stream waits a second for the subscription, long enough to shut down.
+    const gone = createRedis('redis://127.0.0.1:1', createLogger('silent'));
+    const { app, url } = await second({ redis: gone });
+    const opening = subscribe(`${url}/api/orders/${orderId}/track`, t.bearer(who.customer, 'customer'));
+    await sleep(100);
+    const closing = app.close();
     expect((await opening).response.status).toBe(503);
     await closing;
+    gone.disconnect();
   });
 
   it('still answers with the order when Redis cannot be reached', async () => {
     const who = await w.place();
     const orderId = await place(who);
-    const { createRedis } = await import('../src/redis.ts');
     const gone = createRedis('redis://127.0.0.1:1', createLogger('silent'));
     const { app, url } = await second({ redis: gone });
     const stream = await subscribe(`${url}/api/orders/${orderId}/track`, t.bearer(who.customer, 'customer'));
