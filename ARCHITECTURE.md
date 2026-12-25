@@ -15,7 +15,46 @@ flowchart LR
 
 ## Data model
 
-Defined in `migrations/`. Postgres holds everything that must survive; Redis is treated as disposable.
+Postgres holds everything that must survive; Redis is treated as disposable. Defined in `migrations/001_init.sql`, which already has the tables for dispatch and payments.
+
+```mermaid
+erDiagram
+  users ||--o| restaurants : "is a"
+  users ||--o| riders : "is a"
+  users ||--o{ orders : places
+  users ||--o{ idempotency_keys : sends
+  restaurants ||--o{ orders : receives
+  riders |o--o{ orders : carries
+  riders ||--o{ offers : gets
+  orders ||--o{ offers : has
+  orders ||--o{ order_events : records
+  orders ||--o| idempotency_keys : "created by"
+  orders ||--o{ payment_events : "paid by"
+```
+
+| Table | Key columns |
+|---|---|
+| `users` | `id`, `role`, `email`, `password_hash` (empty for test actors) |
+| `restaurants` | `id` (a user), `lat`, `lng` |
+| `riders` | `id` (a user), `capacity`, `load`, `is_online`, `offline_since` |
+| `orders` | `id`, `customer_id`, `restaurant_id`, `rider_id`, `status`, `payment_status`, `total`, `items`, `delivery_lat`, `delivery_lng`, `version`, a time per step, `cancel_reason` |
+| `offers` | `id`, `order_id`, `rider_id`, `status`, `expires_at`, `responded_at` |
+| `idempotency_keys` | (`customer_id`, `idem_key`), `request_hash`, `order_id`, `response` |
+| `order_events` | `order_id`, `type`, `from_status`, `to_status`, `actor_id`, `meta`, `at` |
+| `payment_events` | `event_id`, `order_id`, `amount` |
+
+Rules the database itself enforces:
+
+| Rule | How |
+|---|---|
+| Nothing is accepted before it is paid | check on `orders` |
+| No pickup or delivery without a rider | check on `orders` |
+| A rider's load stays between 0 and capacity (1 to 20) | checks on `riders` |
+| At most one pending and one accepted offer per order | partial unique indexes on `offers` |
+| One stored answer per customer and key | primary key of `idempotency_keys` |
+| One effect per payment event | primary key of `payment_events` |
+
+The database does not stop an offer on a finished order: whatever creates offers must lock the order row and check its status first.
 
 ## Who may call what
 

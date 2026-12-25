@@ -65,6 +65,21 @@ describe('database guards', () => {
     expect(await countUsers('rollback@test')).toBe(0);
   });
 
+  it('says "unavailable" when the connection dies between two statements', async () => {
+    const answer = await failure(
+      withTransaction(pool, async (client) => {
+        await addUser(client, 'dropped@test');
+        const { rows } = await client.query('SELECT pg_backend_pid() AS pid');
+        const gone = new Promise((done) => client.once('end', done));
+        await pool.query('SELECT pg_terminate_backend($1)', [rows[0].pid]);
+        await gone;
+        await client.query('SELECT 1');
+      }),
+    );
+    expect(answer).toMatchObject({ status: 503, code: 'UNAVAILABLE' });
+    expect(await countUsers('dropped@test')).toBe(0);
+  });
+
   it('refuses to report success if a failed statement was swallowed', async () => {
     await expect(
       withTransaction(pool, async (client) => {

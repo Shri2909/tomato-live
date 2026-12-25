@@ -42,6 +42,7 @@ const NETWORK_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIME
 const UNAVAILABLE_MESSAGES = [
   'timeout exceeded when trying to connect',
   'Connection terminated',
+  'not queryable', // the connection died between two statements
   "Stream isn't writeable",
   'Command timed out',
   'Query read timeout',

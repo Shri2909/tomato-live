@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createOrder } from '../src/modules/orders/service.ts';
 import { expectError, NEAR, startApp, type TestApp } from './helpers/app.ts';
 
 let t: TestApp;
@@ -69,11 +71,20 @@ describe('POST /api/orders', () => {
     ['quantity', (id: string) => ({ restaurant_id: id, items: [{ quantity: 3 }] }), 300],
     ['qty', (id: string) => ({ restaurant_id: id, items: [{ qty: 3 }] }), 300],
     ['latitude and longitude', (id: string) => ({ restaurant_id: id, delivery_location: { latitude: 1, longitude: 2 } }), 100],
+    ['100 items', (id: string) => ({ restaurant_id: id, items: Array(100).fill({}) }), 10_000],
+    ['the highest price', (id: string) => ({ restaurant_id: id, items: [{ price: 10_000_000 }] }), 10_000_000],
+    ['the highest qty', (id: string) => ({ restaurant_id: id, items: [{ qty: 1_000 }] }), 100_000],
+    ['the highest quantity', (id: string) => ({ restaurant_id: id, items: [{ quantity: 1_000 }] }), 100_000],
     [
-      'the largest total',
-      (id: string) => ({ restaurant_id: id, items: Array(20).fill({ price: 1_000_000, qty: 100 }) }),
-      2_000_000_000,
+      'the largest total the column holds',
+      (id: string) => ({
+        restaurant_id: id,
+        // 2 x 1,000,000,000 + 147,483,647
+        items: [{ price: 1_000_000, qty: 1_000 }, { price: 1_000_000, qty: 1_000 }, { price: 147_483, qty: 1_000 }, { price: 647 }],
+      }),
+      2_147_483_647,
     ],
+    ['the edge of the map', (id: string) => ({ restaurant_id: id, delivery_location: { lat: 0, lng: -180 } }), 100],
   ])('accepts %s', async (_name, body, total) => {
     const { restaurant, place } = await setup();
     const response = await place(body(restaurant));
@@ -85,13 +96,19 @@ describe('POST /api/orders', () => {
     ['no restaurant', { restaurant_id: undefined }],
     ['an empty item list', { items: [] }],
     ['null items', { items: null }],
-    ['21 items', { items: Array(21).fill({}) }],
+    ['101 items', { items: Array(101).fill({}) }],
     ['price zero', { items: [{ price: 0 }] }],
     ['a decimal price', { items: [{ price: 9.5 }] }],
     ['a price as text', { items: [{ price: '200' }] }],
-    ['a huge price', { items: [{ price: 1_000_001 }] }],
+    ['a huge price', { items: [{ price: 10_000_001 }] }],
     ['qty zero', { items: [{ qty: 0 }] }],
-    ['qty 101', { items: [{ qty: 101 }] }],
+    ['qty 1001', { items: [{ qty: 1_001 }] }],
+    ['quantity zero', { items: [{ quantity: 0 }] }],
+    ['a negative quantity', { items: [{ quantity: -5 }] }],
+    ['a decimal quantity', { items: [{ quantity: 1.5 }] }],
+    ['quantity 1001', { items: [{ quantity: 1_001 }] }],
+    ['longitude out of range', { delivery_location: { lat: 0, lng: 180.5 } }],
+    ['longitude out of range as lon', { delivery_location: { lat: 0, lon: -999 } }],
     ['an empty name', { items: [{ name: '' }] }],
     ['a long name', { items: [{ name: 'a'.repeat(101) }] }],
     ['a location without lng', { delivery_location: { lat: 1 } }],
@@ -102,6 +119,17 @@ describe('POST /api/orders', () => {
     expectError(await place({ ...basic, ...change }, key), 400, 'VALIDATION_ERROR');
     expect(await orders()).toBe(0);
     expect(await t.count('idempotency_keys WHERE idem_key = $1', [key])).toBe(0);
+  });
+
+  it('refuses a total that does not fit the column, and stores nothing', async () => {
+    const { restaurant, place, orders } = await setup();
+    // 100 items of the highest price and qty: every field is allowed, the total is not.
+    for (const items of [Array(100).fill({ price: 10_000_000, qty: 1_000 }), [{ price: 2_147_484, qty: 1_000 }]]) {
+      const response = await place({ restaurant_id: restaurant, items });
+      expectError(response, 400, 'VALIDATION_ERROR');
+      expect(response.json().error.message).toContain('2147483647');
+    }
+    expect(await orders()).toBe(0);
   });
 
   it.each([randomUUID(), 'abc'])('answers 404 for restaurant %s, and the key stays usable', async (missing) => {
@@ -294,6 +322,30 @@ describe('Idempotency-Key', () => {
     for (const response of responses.filter((r) => r.statusCode !== 201)) {
       expectError(response, 409, 'IDEMPOTENCY_KEY_IN_PROGRESS');
     }
+    expect(await orders()).toBe(1);
+  });
+
+  it('replays a finished key to every one of 20 retries at once', async () => {
+    const { place, basic, orders } = await setup();
+    const key = randomUUID();
+    const first = await place(basic, key);
+    const responses = await Promise.all(Array.from({ length: 20 }, () => place(basic, key)));
+    for (const response of responses) {
+      expect(response.statusCode).toBe(201);
+      expect(response.body).toBe(first.body);
+    }
+    expect(await orders()).toBe(1);
+  });
+
+  it('looks again under the lock, for a key saved just after the first look', async () => {
+    const { customer, restaurant, orders } = await setup();
+    const key = randomUUID();
+    const input = { restaurant_id: restaurant, items: [{ name: 'Item', price: 100, qty: 1 }], delivery_location: null };
+    const first = await createOrder(t.pool, customer, key, input, 'hash-a');
+    // As if the first look ran before the other request committed.
+    const late = { query: async () => ({ rows: [] }), connect: () => t.pool.connect() } as unknown as pg.Pool;
+    expect((await createOrder(late, customer, key, input, 'hash-a')).id).toBe(first.id);
+    await expect(createOrder(late, customer, key, input, 'hash-b')).rejects.toMatchObject({ status: 422 });
     expect(await orders()).toBe(1);
   });
 });

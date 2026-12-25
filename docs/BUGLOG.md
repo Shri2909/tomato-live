@@ -13,3 +13,4 @@ Real problems met while building: symptom, cause, fix.
 | 25 Dec | Half an emoji in an item name or cancel reason gave 500 | The database refuses a lone surrogate in JSON; we only handled the NUL errors | Check the text on the way in; covered by tests |
 | 25 Dec | The same key with a changed body could replay the first order | The hash was taken after unknown fields were dropped | Hash the body as sent, with sorted keys; covered by tests |
 | 25 Dec | With a frozen database, requests were never answered | All query timeouts were enforced by the database itself | `query_timeout` on the pool, and close the connection rather than roll back; covered by tests through a proxy |
+| 25 Dec | Killing the database under load gave a few 500s | A connection that dies between two statements fails with a message we did not treat as "unavailable" | Added it; covered by a test |

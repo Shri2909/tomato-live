@@ -53,13 +53,13 @@ The brief gives no order body, so only `restaurant_id` (or `restaurantId`) is re
 
 | Field | Default when left out | Accepted if sent |
 |---|---|---|
-| `items` | one item with the three defaults below | 1 to 20 items |
+| `items` | one item with the three defaults below | 1 to 100 items |
 | `items[].name` | `"Item"` | 1 to 100 characters |
-| `items[].price` | `100` | whole number, 1 to 1,000,000 |
-| `items[].qty` (or `quantity`) | `1` | whole number, 1 to 100 |
+| `items[].price` | `100` | whole number, 1 to 10,000,000 |
+| `items[].qty` (or `quantity`) | `1` | whole number, 1 to 1,000 |
 | `delivery_location` (or `dropoff`, `location`) | the restaurant's position | both `lat`/`latitude` and `lng`/`longitude`/`lon` |
 
-The fields above are checked when sent (400 if wrong, including text that holds a NUL or half an emoji). Unknown and misspelled fields are not checked, only ignored (see Known limits). `dropoff` and `location` are read only when `delivery_location` is missing or `{}`. The server computes `total` as the sum of price × quantity, so a `total` in the request is ignored.
+The fields above are checked when sent (400 if wrong, including text that holds a NUL or half an emoji). Unknown and misspelled fields are not checked, only ignored (see Known limits). `dropoff` and `location` are read only when `delivery_location` is missing or `{}`. The server computes `total` as the sum of price × quantity, so a `total` in the request is ignored. A total above 2,147,483,647, the most the database column holds, is refused with 400.
 
 **Repeats.** `Idempotency-Key` is required (1 to 200 characters, bare or quoted) and belongs to one customer.
 
@@ -133,3 +133,4 @@ New riders are offline until they send a location.
 | 25 Dec | Claude Code: deployment instructions, diagnosed a failed first deploy, checked the live service | Created the Render services myself and fixed the database address |
 | 25 Dec | Claude Code: orders and state machine (plan, self-review of the plan, tests, code, docs) | Reviewed the plan over several rounds; decided the duplicate-request answers, who may cancel, and to keep client prices as a known limit; asked for proof against a real database, and had the three left-out delivery aliases added |
 | 25 Dec | Claude Code: probed the orders module over real HTTP, fixed five of the problems found | Told it not to trust its own earlier report; chose what to fix, kept unknown fields accepted, and asked what a timeout after a commit does, with proof |
+| 25 Dec | Claude Code: stress runs with database checks, and a second review by a fresh agent that broke guards on purpose | Asked for both; picked which problems to fix, which to put in the backlog, and to raise the limits without overflow |

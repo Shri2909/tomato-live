@@ -268,6 +268,19 @@ describe('rider slots', () => {
     expect([await load(who.rider), await offerStatus(id)]).toEqual([0, ['REVOKED']]);
   });
 
+  it('does not free a slot again for an offer that already expired', async () => {
+    const who = await t.actors();
+    const id = await orderIn('PLACED', who);
+    await t.pool.query(`INSERT INTO offers (order_id, rider_id, status, expires_at) VALUES ($1, $2, 'EXPIRED', now())`, [
+      id,
+      who.rider,
+    ]);
+    const response = await send(id, 'customer', who.customer, { status: 'CANCELLED' });
+    expect(response.statusCode).toBe(200);
+    expect(await load(who.rider)).toBe(0);
+    expect(await offerStatus(id)).toEqual(['EXPIRED']);
+  });
+
   it('lets only an admin cancel after pickup, and frees the slot', async () => {
     const who = await t.actors();
     const id = await orderIn('PICKED_UP', who);
