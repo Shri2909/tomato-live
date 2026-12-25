@@ -64,8 +64,12 @@ New riders are offline until they send a location.
 | Auth and roles: login, four roles, routes closed by default, seeded accounts, test hook | done locally, not deployed |
 | Orders, locations, dispatch, tracking, payments, AI support | not started |
 
+## Known limits
+- **A login flood can lock out real users.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. There is no per-IP or per-account limit, because either could lock out legitimate users who share an address or a demo account. Other endpoints do not use this queue, but a flood still uses CPU they need.
+
 ## AI usage log
 | Date | What AI did | What I checked or changed |
 |---|---|---|
 | 25 Dec | Claude Code: research notes, design plan, project foundation | |
 | 25 Dec | Claude Code: login and roles (plan, audit of the plan, code, tests, docs) | Asked for an audit of the plan before approving it; chose to publish the demo admin password |
+| 25 Dec | Claude Code: tested the first two modules, compared login limiting options, fixed stalled-request handling | Questioned a login queue I had not asked for and kept it after comparing options; required a failing test before the fix |

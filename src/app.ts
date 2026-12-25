@@ -16,12 +16,25 @@ export interface AppDeps {
   db: pg.Pool;
   /** Exposes the unauthenticated test hooks. Off unless asked for. */
   evalHooks?: boolean;
+  /** How long a caller has to send a whole request. Does not limit how long a response takes. */
+  requestTimeoutMs?: number;
+  /** How long shutdown waits for open connections before cutting them. Keep below the exit limit. */
+  shutdownGraceMs?: number;
   /** Releases database and Redis connections after in-flight requests finish. */
   close?: () => Promise<void>;
 }
 
 export async function buildApp(deps: AppDeps) {
+  const requestTimeout = deps.requestTimeoutMs ?? 10_000;
   const app = Fastify({
+    requestTimeout,
+    http: {
+      // Must not exceed requestTimeout: Fastify sets that one late, and Node then swaps the two limits,
+      // leaving a stalled body with the 60 s headers default.
+      headersTimeout: requestTimeout,
+      // Node only looks for late requests this often (30 s unless told otherwise).
+      connectionsCheckingInterval: Math.min(requestTimeout, 1_000),
+    },
     loggerInstance: deps.logger,
     genReqId: () => randomUUID(),
     bodyLimit: 64 * 1024,
@@ -59,6 +72,10 @@ export async function buildApp(deps: AppDeps) {
     reply.header('cache-control', 'no-store');
     // Browsers ignore this over plain HTTP, so local development is unaffected.
     reply.header('strict-transport-security', 'max-age=31536000');
+  });
+  // Closing stops Node's timeout checks and waits for every open connection, so cut what is left.
+  app.addHook('preClose', async () => {
+    setTimeout(() => app.server.closeAllConnections(), deps.shutdownGraceMs ?? 5_000).unref();
   });
   const close = deps.close;
   if (close) app.addHook('onClose', close);

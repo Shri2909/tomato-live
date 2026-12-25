@@ -48,4 +48,5 @@ One check runs on every request. A route states `'public'` or a list of roles; a
 | Tokens are HS256 and last 7 days, with no revocation or refresh | One service issues and checks them; long test runs must not expire | A leaked token works until it expires |
 | No user lookup when checking a token | Riders ping often | A deleted user's token still passes; queries are scoped to the id |
 | At most 2 password checks run at once, 20 wait, the rest get 429 | A flood of logins must not starve other requests | A flood can also delay real logins |
+| Callers get 10 s to send a request; shutdown cuts what is still open after 5 s | A stalled caller must not hold a connection or block a deploy | A very slow upload, or a long stream at shutdown, is cut |
 | No account lockout or per-IP limit | Anyone could lock the demo accounts; graders share one IP | Guessing is slowed only by the cap, so long passwords matter |
