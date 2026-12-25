@@ -35,6 +35,7 @@ Database migrations run automatically at startup.
 | `POST /api/riders/:id/location` | `{"lat","lng"}` from that rider, see Rider locations |
 | `GET /api/riders/:id/offers` | `{"offers":[{"offer_id","order_id"}]}`: that rider or admin, see Dispatch |
 | `POST /api/riders/:id/offers/:offerId/accept` | Take the order, within 30 s, see Dispatch |
+| `GET /api/orders/:id/track` | Live status, rider position and ETA over SSE: that customer or admin, see Live tracking |
 | `GET /health`, `/health/ready` | Process is up; database and Redis are reachable |
 | `GET /docs` | OpenAPI UI (`/docs/json` for the document) |
 
@@ -165,6 +166,35 @@ BASE_URL=http://localhost:3000 WEBHOOK_SECRET=... npx tsx scripts/simulate.ts   
 BASE_URL=http://localhost:3000 WEBHOOK_SECRET=... npx tsx scripts/simulate.ts --orders 200    # 200 orders, 100 moving riders
 ```
 
+## Live tracking
+
+```bash
+curl -N http://localhost:3000/api/orders/<order id>/track -H "authorization: Bearer $TOKEN"
+```
+
+Server-sent events, for the order's customer or an admin. A browser's `EventSource` cannot set a header, so this route alone also takes `?token=<token>`; our logs cut the query off. Each message is unnamed (read it with `onmessage`, not `addEventListener("status")`):
+
+```
+id: 4
+data: {"type":"status","order_id":"<uuid>","status":"READY","payment_status":"PAID","rider_id":"<uuid>",
+       "rider_location":{"lat":12.98,"lng":77.59},"eta_seconds":540,"eta_basis":"live","stale":false,"version":4}
+```
+
+| Field | Meaning |
+|---|---|
+| `type` | `snapshot` (the first message), then `status` (status, payment or rider changed), `location` (the rider pinged), `eta` (only the time left or staleness changed) |
+| `eta_seconds` | Seconds to delivery, or `null` once the order is over or its rider has been silent for 60 s |
+| `eta_basis` | `live` from the rider's position; `estimate` while no rider is assigned |
+| `stale` | No rider position, or one older than 15 s |
+| `version` | Goes up with every change to the order; also the event `id` |
+
+- Every change to the order is its own message. A comment line every 15 s keeps the connection open.
+- The stream closes once the order is `DELIVERED` or `CANCELLED`. Reconnecting with that `Last-Event-ID` answers 204, which stops `EventSource`; with an older id, the final state is sent first.
+- A reconnect gets the current state, not the messages missed.
+- Before the stream: 401, 403, 404 or 503, in the usual error shape. At most 5 streams per order for one caller (the oldest is ended) and 1,000 in all.
+
+**The ETA is a rough one.** Straight lines at 20 km/h, 10 minutes to prepare from `ACCEPTED`, and 5 minutes to reach the restaurant while nobody is assigned. A rider with two orders is assumed to finish what they carry and what they accepted first; two orders from one restaurant are collected together. So it falls when the order is `READY`, can jump either way when a rider is assigned, rises if the rider picks up another order first, and does not move while the order is `PLACED`.
+
 ## Test logins
 Created at startup. These are demo accounts and their passwords are public on purpose.
 
@@ -195,7 +225,8 @@ New riders are offline until their first location ping.
 | Payments: signed webhook, no double effect, accept only after payment | deployed |
 | Rider locations: pings, nearest-rider search, offline after 60 s | built, tested and deployed |
 | Dispatch: offers, 30 s accept, capacity, retries | built, tested and deployed; slow under load on the free instance, see Known limits |
-| Tracking, AI support | not started |
+| Live tracking: status, rider position and ETA over SSE | built and tested; not deployed yet |
+| AI support | not started |
 
 ## Known limits
 - **A login flood can lock out real users.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. There is no per-IP or per-account limit, because either could lock out legitimate users who share an address or a demo account. Other endpoints do not use this queue, but a flood still uses CPU they need.
@@ -214,6 +245,8 @@ New riders are offline until their first location ping.
   The limit is CPU: the server uses all of its share handling requests, and matching gets what is left. With a few orders at a time the wait is short.
 - **Matching is one order at a time**, nearest rider first. There is no batching or surge handling.
 - **If Redis loses its data**, riders reappear at their next ping. One who never pings again is marked offline 60 s later.
+- **A customer can see a rider who is delivering someone else first.** With two orders, both customers see the rider's position; the other delivery address is never sent.
+- **Tracking has not been load tested**, nor tried behind the host's proxy.
 - **No refunds.** A paid order can still be cancelled, and nothing returns the money (payments are a mock). A payment refused for a cancelled order is only logged, not stored.
 - **Replays inside 300 seconds** are answered 200 with no effect, not refused, because an honest provider sends the same event again when it misses our answer.
 - **Idempotency keys never expire**, so the table grows by one row per order.
@@ -232,3 +265,4 @@ New riders are offline until their first location ping.
 | 25 Dec | Claude Code: payment webhook (plan, two adversarial reviews of the plan, tests, code, a parallel load check, docs) | Had the plan attacked before approving it; asked for the order of checks to match the table, a `duplicate` flag, and tests for public routes, header forms, one id on two orders and 20 parallel payments on a small CPU |
 | 25 Dec | Claude Code: rider locations (plan, audits of the plan, tests, code, a real-HTTP run, docs) | Had the plan audited twice and cut rider reassignment and an admin endpoint; asked whether a failed database write leaves a rider offline, which a test showed it did |
 | 25 Dec | Claude Code: hostile test of rider locations, a stuck-rider check, then dispatch (tests, code, simulator, docs) | Asked for both checks; put the minor findings in the backlog; had the stuck rider fixed and a rider with no database row skipped by dispatch |
+| 25 Dec | Claude Code: live tracking and ETA (plan, two audits of the plan, tests, code, guards removed one at a time, docs) | Had the plan audited twice before approving it: that found merged status messages, a lost final message and a zero ETA before any code; approved showing an estimate before a rider is assigned |

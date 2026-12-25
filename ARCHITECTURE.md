@@ -1,6 +1,6 @@
 # Architecture
 
-One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation, login with roles, orders with their status changes, the payment webhook and rider locations.
+One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation, login with roles, orders with their status changes, the payment webhook, rider locations, dispatch and live tracking.
 
 ## Diagram (target)
 
@@ -72,7 +72,7 @@ One check runs on every request. A route states `'public'` or a list of roles; a
 | `POST /api/riders/:id/location` | that rider | built |
 | `POST /api/riders/:id/offers/:offerId/accept` | that rider | built |
 | `GET /api/riders/:id/offers` | that rider, admin | built |
-| `GET /api/orders/:id/track` | the order's customer, admin | planned |
+| `GET /api/orders/:id/track` | the order's customer, admin | built |
 | `POST /api/support/ask` | customer (own order), admin | planned |
 | `GET /api/admin/*` | admin | planned |
 
@@ -130,6 +130,30 @@ flowchart LR
 
 Locks are taken in the order order → rider → offer. The pass skips an order someone else has locked instead of waiting for it.
 
+## Live tracking
+
+SSE, not WebSocket: data only flows from server to customer. It is an ordinary HTTP GET, so auth, the ownership check and the error format work unchanged, `curl -N` can test it, and a browser reconnects by itself.
+
+```mermaid
+flowchart LR
+  C[status, accept, payment] -- after commit: the change itself --> O[Redis channel order:id]
+  P[rider ping, same round trip] --> R[Redis channel rider:id]
+  O --> H[hub: one queue per stream]
+  R --> H
+  T[every 10 s: 2 queries for all streams] --> H
+  H --> S[SSE stream]
+```
+
+| Question | Answer |
+|---|---|
+| A change between subscribing and reading? | Subscribe first; messages wait in the stream's queue until the snapshot is sent |
+| Two changes close together? | The message carries the change itself, so nothing is re-read and none are merged |
+| Out of order? | A version not above the last sent is dropped; so is a position older than the last |
+| A lost message (Redis pub/sub does not keep them)? | The 10 s refresh reads the database and sends what changed |
+| Cost of a ping? | One `PUBLISH` inside the same MULTI, and no database read: a stream listens to its rider's channel |
+| Redis away? | The stream still opens from the database, without a position |
+| Shutdown? | Streams are ended; clients reconnect |
+
 ## Trade-offs so far
 
 | Decision | Why | Cost |
@@ -149,6 +173,8 @@ Locks are taken in the order order → rider → offer. The pass skips an order 
 | No user lookup when checking a token | Riders ping often | A deleted user's token still passes; queries are scoped to the id |
 | At most 2 password checks run at once, 20 wait, the rest get 429 | A flood of logins must not starve other requests | A flood can also delay real logins |
 | Callers get 10 s to send a request; shutdown cuts what is still open after 5 s | A stalled caller must not hold a connection or block a deploy | A very slow upload, or a long stream at shutdown, is cut |
+| Live messages over Redis pub/sub, with no replay | One refresh repairs any loss, and a reconnect gets the current state | A client does not see what it missed while away |
+| ETA from straight lines and fixed speed | No road or traffic data | Rough, and can jump when a rider is assigned |
 | Latest position only, in Redis | 20 writes a second at 100 riders stay off Postgres | No route history; positions are lost with Redis and return within 5 s |
 | Server time on pings, last to arrive wins | The brief gives no ping time, and a rider's clock cannot be trusted | A delayed ping can show an older position for up to 5 s |
 | No account lockout or per-IP limit | Anyone could lock the demo accounts; graders share one IP | Guessing is slowed only by the cap, so long passwords matter |
