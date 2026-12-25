@@ -4,6 +4,7 @@
 //     --orders 300 --seconds 120   orders, created evenly over this long (G2: --orders 200)
 //     --riders 100 --ignore 0.1    riders, and the share that never answers an offer
 //     --near -45,-120              where they all are
+//     --poll 1                     seconds between a rider's looks for offers
 //   DATABASE_URL also compares each rider's stored load with their offers; REDIS_URL counts commands.
 //
 // Exits 1 on a double assignment, a rider over capacity or an order not delivered, judged from the
@@ -21,6 +22,7 @@ const { values } = parseArgs({
     seconds: { type: 'string', default: '120' },
     riders: { type: 'string', default: '100' },
     ignore: { type: 'string', default: '0.1' },
+    poll: { type: 'string', default: '1' },
     near: { type: 'string', default: '-45,-120' },
   },
 });
@@ -122,7 +124,7 @@ async function ride(rider: { id: string; token: string; capacity: number }, inde
         orders.get(id)!.delivered = true;
       } else held.set(id, { due: Date.now() + LEG_MS, status: 'DELIVERED' });
     }
-    await sleep(1_000);
+    await sleep(Number(values.poll) * 1_000);
   }
 }
 
@@ -204,7 +206,7 @@ const waits = [...orders.values()]
   .sort((a, b) => a - b);
 const at = (share: number) => (waits[Math.min(waits.length - 1, Math.floor(waits.length * share))] ?? 0) / 1000;
 console.log(`\n${orders.size} orders, ${delivered()} delivered, ${riderCount} riders, ${took.toFixed(0)} s`);
-console.log(`READY until a rider saw the offer (they look once a second): p50 ${at(0.5)} s, p95 ${at(0.95)} s, worst ${at(1)} s`);
+console.log(`READY until a rider saw the offer (they look every ${values.poll} s): p50 ${at(0.5)} s, p95 ${at(0.95)} s, worst ${at(1)} s`);
 console.log('not as hoped:', Object.fromEntries(errors));
 if (redis) {
   const stats = String(await redis.info('commandstats')).match(/^cmdstat_[^:]+:calls=\d+/gm) ?? [];
