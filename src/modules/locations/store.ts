@@ -51,9 +51,14 @@ export async function forgetOnline(redis: Redis, riderIds: string[]): Promise<vo
  */
 export async function nearbyRiders(redis: Redis, { lat, lng }: Point, radiusKm: number, now = Date.now()): Promise<string[]> {
   const ids = (await redis.geosearch(GEO, 'FROMLONLAT', lng, lat, 'BYRADIUS', radiusKm, 'km', 'ASC')) as string[];
-  if (ids.length === 0) return [];
-  const seen = await redis.zmscore(SEEN, ...ids);
-  return ids.filter((_, i) => Number(seen[i]) >= now - OFFLINE_AFTER_MS);
+  return stillSeen(redis, ids, now);
+}
+
+/** Of these, the riders who have pinged in the last 60 s, in the order given. */
+export async function stillSeen(redis: Redis, riderIds: string[], now = Date.now()): Promise<string[]> {
+  if (riderIds.length === 0) return [];
+  const seen = await redis.zmscore(SEEN, ...riderIds);
+  return riderIds.filter((_, i) => Number(seen[i]) >= now - OFFLINE_AFTER_MS);
 }
 
 /** Riders whose last ping is older than 60 s. A batch at a time; the next sweep takes the rest. */

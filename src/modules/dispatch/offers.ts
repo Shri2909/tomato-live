@@ -2,7 +2,7 @@ import type { Redis } from 'ioredis';
 import type pg from 'pg';
 import { withTransaction } from '../../db/pool.ts';
 import { AppError } from '../../errors.ts';
-import { nearbyRiders } from '../locations/store.ts';
+import { nearbyRiders, stillSeen } from '../locations/store.ts';
 import { insertEvent, lockOrder } from '../orders/repo.ts';
 import * as repo from './repo.ts';
 
@@ -38,12 +38,13 @@ export async function runPass(pool: pg.Pool, redis: Redis, options: PassOptions)
       const slots = await repo.freeSlots(pool, unknown);
       for (const id of unknown) free.set(id, slots.get(id) ?? 0);
     }
-    const able = riders.filter((id) => free.get(id)! > 0);
-    if (able.length === 0) {
-      nobody.push(order.id);
-      continue;
-    }
     try {
+      // Asked again for each offer: in a long pass, a rider may have gone silent since the list was read.
+      const able = await stillSeen(redis, riders.filter((id) => free.get(id)! > 0));
+      if (able.length === 0) {
+        nobody.push(order.id);
+        continue;
+      }
       const rider = await repo.offerToOne(pool, order.id, able);
       if (rider) free.set(rider, free.get(rider)! - 1);
     } catch (error) {

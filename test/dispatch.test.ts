@@ -130,6 +130,32 @@ describe('who is offered an order', () => {
   });
 });
 
+describe('a long pass', () => {
+  it('does not offer to a rider who goes silent in the middle of it', async () => {
+    const who = await w.place();
+    const rider = await w.rider(1, 2);
+    const [first, second] = [await w.readyOrder(who, 20), await w.readyOrder(who, 10)];
+    // Straight after the first offer, the rider's last ping becomes 120 s old.
+    let offers = 0;
+    const pool = new Proxy(t.pool, {
+      get: (target, name) =>
+        name !== 'query'
+          ? Reflect.get(target, name)
+          : async (sql: string, values: unknown[]) => {
+              const result = await target.query(sql, values);
+              if (sql.includes('offer_order') && ++offers === 1) {
+                await savePing(valkey.redis, rider, north(1), Date.now() - 120_000);
+              }
+              return result;
+            },
+    });
+    await runPass(pool, valkey.redis, { radiusKm: 5, maxAgeMinutes: 15 });
+
+    expect([await offeredTo(first), await offeredTo(second)]).toEqual([[rider], []]);
+    expect(await w.events(second)).toEqual(['no_rider_available']);
+  });
+});
+
 describe('who is next', () => {
   const lapse = (order: string, secondsAgo: number) =>
     w.sql(
