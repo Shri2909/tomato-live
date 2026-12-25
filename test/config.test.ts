@@ -15,6 +15,14 @@ describe('loadConfig', () => {
     expect(loadConfig(env).WEBHOOK_SECRET).toHaveLength(20);
   });
 
+  it('trims the webhook secret, keeps its prefix and refuses a blank one', () => {
+    // A stripped prefix would fail every real signature; an empty key would let anyone forge one.
+    expect(loadConfig({ ...env, WEBHOOK_SECRET: ' whsec_dummy\n' }).WEBHOOK_SECRET).toBe('whsec_dummy');
+    for (const WEBHOOK_SECRET of [undefined, '', '  \n']) {
+      expect(() => loadConfig({ ...env, WEBHOOK_SECRET })).toThrow('WEBHOOK_SECRET');
+    }
+  });
+
   it('keeps the eval hook off unless the value is exactly "true"', () => {
     expect(loadConfig(env).ENABLE_EVAL_HOOKS).toBe(false);
     expect(loadConfig({ ...env, ENABLE_EVAL_HOOKS: 'false' }).ENABLE_EVAL_HOOKS).toBe(false);
