@@ -1,7 +1,7 @@
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect } from 'vitest';
-import { buildApp } from '../../src/app.ts';
+import { buildApp, type AppDeps } from '../../src/app.ts';
 import { migrate } from '../../src/db/migrate.ts';
 import { createPool } from '../../src/db/pool.ts';
 import { createLogger } from '../../src/logger.ts';
@@ -12,7 +12,7 @@ export const NEAR = { lat: 12.9716, lng: 77.5946 };
 export const WEBHOOK_SECRET = 'whsec_dummy_for_tests';
 
 /** A real Postgres and the whole app, for tests that go through the routes. */
-export async function startApp(logger = createLogger('silent')) {
+export async function startApp(logger = createLogger('silent'), extra: Partial<AppDeps> = {}) {
   const postgres = await new PostgreSqlContainer('postgres:18-alpine').start();
   await migrate(postgres.getConnectionUri());
   const pool = createPool(postgres.getConnectionUri(), createLogger('silent'));
@@ -22,6 +22,7 @@ export async function startApp(logger = createLogger('silent')) {
     jwtSecret: 'x'.repeat(32),
     webhookSecret: WEBHOOK_SECRET,
     db: pool,
+    ...extra,
   });
   await app.ready();
 

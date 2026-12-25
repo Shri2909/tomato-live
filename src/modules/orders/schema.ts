@@ -7,8 +7,8 @@ export type Status = (typeof STATUSES)[number];
 /** The brief gives no order body, so everything but the restaurant is optional. These fill the gaps. */
 const DEFAULT_ITEM = { name: 'Item', price: 100, qty: 1 };
 
-const latitude = z.number().min(-85.05112878).max(85.05112878);
-const longitude = z.number().min(-180).max(180);
+export const latitude = z.number().min(-85.05112878).max(85.05112878);
+export const longitude = z.number().min(-180).max(180);
 
 // Generous, since the brief gives none. 100 x 10,000,000 x 1,000 = 1e12 is exact in JavaScript
 // (below 2^53) but too big for the INTEGER total column, so the total is checked as well.

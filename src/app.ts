@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyBaseLogger, type FastifyReply } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import type { Redis } from 'ioredis';
 import type pg from 'pg';
 import { clientErrorHandler } from './client-errors.ts';
 import { AppError, describeError, errorBody } from './errors.ts';
 import { authRoutes } from './modules/auth/routes.ts';
 import { evalRoutes } from './modules/eval/routes.ts';
 import { healthRoutes, type HealthChecks } from './modules/health/routes.ts';
+import { locationRoutes } from './modules/locations/routes.ts';
 import { orderRoutes } from './modules/orders/routes.ts';
 import { paymentRoutes } from './modules/payments/routes.ts';
 import { registerAuth } from './plugins/auth.ts';
@@ -19,6 +21,8 @@ export interface AppDeps {
   /** Signs payment webhooks. */
   webhookSecret: string;
   db: pg.Pool;
+  /** Rider positions. Without it the location routes are not registered. */
+  redis?: Redis;
   /** Exposes the unauthenticated test hooks. Off unless asked for. */
   evalHooks?: boolean;
   /** How long a caller has to send a whole request. Does not limit how long a response takes. */
@@ -99,6 +103,7 @@ export async function buildApp(deps: AppDeps) {
   await app.register(authRoutes, { db: deps.db });
   await app.register(orderRoutes, { db: deps.db });
   await app.register(paymentRoutes, { db: deps.db, secret: deps.webhookSecret });
+  if (deps.redis) await app.register(locationRoutes, { db: deps.db, redis: deps.redis });
   if (deps.evalHooks) await app.register(evalRoutes, { db: deps.db });
 
   return app;
