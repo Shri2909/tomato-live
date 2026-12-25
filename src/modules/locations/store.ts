@@ -36,6 +36,15 @@ export async function rememberOnline(redis: Redis, riderId: string): Promise<voi
   await redis.sadd(ONLINE, riderId);
 }
 
+export async function listedOnline(redis: Redis): Promise<string[]> {
+  return redis.smembers(ONLINE);
+}
+
+/** Their next ping tells the database again. */
+export async function forgetOnline(redis: Redis, riderIds: string[]): Promise<void> {
+  if (riderIds.length > 0) await redis.srem(ONLINE, ...riderIds);
+}
+
 /**
  * Every rider within the radius who pinged in the last 60 s, nearest first. No COUNT: a limit
  * applied here, before full riders are removed, could hide a free one.

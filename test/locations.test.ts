@@ -332,3 +332,24 @@ describe('a database write that fails', () => {
     expect((await riderRow(rider)).is_online).toBe(false);
   });
 });
+
+describe('a sweep cut off between the database and Redis', () => {
+  it('does not leave a pinging rider offline', async () => {
+    const { rider } = await t.actors();
+    await ping(rider, NEAR);
+    await age(rider, 61);
+    // The server dies, or Redis fails, after the database write and before the riders are removed.
+    const cutOff = new Proxy(redis, {
+      get: (target, name) =>
+        name === 'eval' ? () => Promise.reject(new Error('Command timed out')) : Reflect.get(target, name).bind(target),
+    });
+    await expect(createSweeper(cutOff, t.pool)()).rejects.toThrow('Command timed out');
+    await ping(rider, NEAR);
+    expect((await riderRow(rider)).is_online).toBe(false);
+
+    await createSweeper(redis, t.pool)();
+    await ping(rider, NEAR);
+
+    expect((await riderRow(rider)).is_online).toBe(true);
+  });
+});
