@@ -133,6 +133,13 @@ describe('POST /api/riders/:id/location', () => {
     expect((await read()).written).toBe(first.written);
   });
 
+  it('does not answer ok if Redis could not store the position', async () => {
+    const { rider } = await t.actors();
+    await redis.set('riders:geo', 'not an index');
+
+    expectError(await ping(rider, NEAR), 500, 'INTERNAL');
+  });
+
   it('appears in the API document', async () => {
     const spec = (await t.app.inject('/docs/json')).json();
     const route = spec.paths['/api/riders/{id}/location'].post;
@@ -284,7 +291,7 @@ describe('going offline', () => {
       (await other.pool.query('SELECT is_online FROM riders WHERE id = $1', [rider])).rows[0].is_online === false;
     expect(await until(offline)).toBe(true);
     await other.stop();
-    const looks = vi.spyOn(redis, 'zrangebyscore');
+    const looks = vi.spyOn(other.pool, 'query');
     await sleep(200);
     expect(looks).not.toHaveBeenCalled();
     looks.mockRestore();
