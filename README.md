@@ -141,7 +141,7 @@ With `ENABLE_EVAL_HOOKS=true`, `POST /api/eval/actors` is open to **anyone, with
 {"riders": 100, "restaurants": 10, "customers": 50, "near": {"lat": 12.9716, "lng": 77.5946}, "rider_capacity": 2}
 ```
 
-New riders are offline until they send a location.
+New riders are offline. Location updates are not built yet, so a rider cannot go online.
 
 ## Feature status
 | Area | Status |
@@ -149,7 +149,7 @@ New riders are offline until they send a location.
 | Foundation: config, errors, logging, docs, health, migrations | deployed |
 | Auth and roles: login, four roles, routes closed by default, seeded accounts, test hook | deployed |
 | Orders and status changes: no duplicates, legal changes only | deployed |
-| Payments: signed webhook, no double effect, accept only after payment | built and tested locally, not yet deployed |
+| Payments: signed webhook, no double effect, accept only after payment | deployed |
 | Locations, dispatch, tracking, AI support | not started |
 
 ## Known limits
