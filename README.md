@@ -32,6 +32,7 @@ Database migrations run automatically at startup.
 | `GET /api/orders/:id` | Read it: its customer, restaurant, assigned rider, or admin |
 | `POST /api/orders/:id/status` | `{"status","reason"?}`: move the order on, or cancel it |
 | `POST /api/payments/webhook` | Signed payment event from the mock provider, see Payments |
+| `POST /api/riders/:id/location` | `{"lat","lng"}` from that rider, see Rider locations |
 | `GET /health`, `/health/ready` | Process is up; database and Redis are reachable |
 | `GET /docs` | OpenAPI UI (`/docs/json` for the document) |
 
@@ -122,6 +123,18 @@ read -rs WEBHOOK_SECRET && export WEBHOOK_SECRET   # paste the server's secret; 
 node scripts/pay.ts http://localhost:3000 <order-id>
 ```
 
+## Rider locations
+
+A rider sends their position every 5 seconds:
+
+```
+POST /api/riders/<own id>/location      {"lat":12.9716,"lng":77.5946}   ->   200 {"ok":true}
+```
+
+`latitude`, `longitude` and `lon` are accepted too. Latitude must be within ±85.05112878 (the limit of Redis GEO) and longitude within ±180, both as numbers, or the answer is 400. Another rider's id is 403; if Redis is unreachable it is 503.
+
+A ping overwrites the rider's last position in Redis; nothing is written to Postgres while the rider stays online. Pings carry no time of their own, so the last to arrive wins. A rider silent for 60 seconds is offline: searches leave them out at once, and a sweep every 2 seconds marks them offline. Their next ping brings them back.
+
 ## Test logins
 Created at startup. These are demo accounts and their passwords are public on purpose.
 
@@ -141,7 +154,7 @@ With `ENABLE_EVAL_HOOKS=true`, `POST /api/eval/actors` is open to **anyone, with
 {"riders": 100, "restaurants": 10, "customers": 50, "near": {"lat": 12.9716, "lng": 77.5946}, "rider_capacity": 2}
 ```
 
-New riders are offline. Location updates are not built yet, so a rider cannot go online.
+New riders are offline until their first location ping.
 
 ## Feature status
 | Area | Status |
@@ -150,12 +163,15 @@ New riders are offline. Location updates are not built yet, so a rider cannot go
 | Auth and roles: login, four roles, routes closed by default, seeded accounts, test hook | deployed |
 | Orders and status changes: no duplicates, legal changes only | deployed |
 | Payments: signed webhook, no double effect, accept only after payment | deployed |
-| Locations, dispatch, tracking, AI support | not started |
+| Rider locations: pings, nearest-rider search, offline after 60 s | built and tested locally, not deployed |
+| Dispatch, tracking, AI support | not started |
 
 ## Known limits
 - **A login flood can lock out real users.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. There is no per-IP or per-account limit, because either could lock out legitimate users who share an address or a demo account. Other endpoints do not use this queue, but a flood still uses CPU they need.
 - **The customer sets the prices.** There is no menu, so item prices come from the request and a customer can choose their own total. A real system would look prices up on the server.
 - **Misspelled fields are accepted.** The brief gives no order body, so unknown fields are ignored rather than refused. `"item"` for `"items"`, or `"Price"` for `"price"`, gives a 201 with the defaults, and `"address"` delivers to the restaurant. Check `total` and `delivery_location` in the answer.
+- **Positions are trusted.** A rider can report any place; there is no check against earlier positions.
+- **If Redis loses its data**, riders reappear at their next ping. One who never pings again is marked offline 60 s later.
 - **No refunds.** A paid order can still be cancelled, and nothing returns the money (payments are a mock). A payment refused for a cancelled order is only logged, not stored.
 - **Replays inside 300 seconds** are answered 200 with no effect, not refused, because an honest provider sends the same event again when it misses our answer.
 - **Idempotency keys never expire**, so the table grows by one row per order.
@@ -172,3 +188,4 @@ New riders are offline. Location updates are not built yet, so a rider cannot go
 | 25 Dec | Claude Code: probed the orders module over real HTTP, fixed five of the problems found | Told it not to trust its own earlier report; chose what to fix, kept unknown fields accepted, and asked what a timeout after a commit does, with proof |
 | 25 Dec | Claude Code: stress runs with database checks, and a second review by a fresh agent that broke guards on purpose | Asked for both; picked which problems to fix, which to put in the backlog, and to raise the limits without overflow |
 | 25 Dec | Claude Code: payment webhook (plan, two adversarial reviews of the plan, tests, code, a parallel load check, docs) | Had the plan attacked before approving it; asked for the order of checks to match the table, a `duplicate` flag, and tests for public routes, header forms, one id on two orders and 20 parallel payments on a small CPU |
+| 25 Dec | Claude Code: rider locations (plan, audits of the plan, tests, code, a real-HTTP run, docs) | Had the plan audited twice and cut rider reassignment and an admin endpoint; asked whether a failed database write leaves a rider offline, which a test showed it did |

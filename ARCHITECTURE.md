@@ -1,6 +1,6 @@
 # Architecture
 
-One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation, login with roles, orders with their status changes, and the payment webhook.
+One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation, login with roles, orders with their status changes, the payment webhook and rider locations.
 
 ## Diagram (target)
 
@@ -69,7 +69,8 @@ One check runs on every request. A route states `'public'` or a list of roles; a
 | `POST /api/orders` | customer | built |
 | `GET /api/orders/:id` | its customer, restaurant, assigned rider; admin (offered rider: with dispatch) | built |
 | `POST /api/orders/:id/status` | restaurant, rider, customer (own order), admin (cancel) | built |
-| `POST /api/riders/:id/location`, accept offer | that rider | planned |
+| `POST /api/riders/:id/location` | that rider | built |
+| `POST /api/riders/:id/offers/:offerId/accept` | that rider | planned |
 | `GET /api/riders/:id/offers` | that rider, admin | planned |
 | `GET /api/orders/:id/track` | the order's customer, admin | planned |
 | `POST /api/support/ask` | customer (own order), admin | planned |
@@ -84,6 +85,14 @@ Creating an order: return the stored answer if the key is known; otherwise take 
 ## Payments
 
 The webhook's plugin takes every body as raw bytes, so the signature is checked over exactly what was sent; nothing is parsed until it passes. Then one transaction locks the order, checks the amount, looks up the event id, records it, marks the order paid and writes an order event. The order lock makes events for one order (and a cancel of it) take turns. Two orders hold different locks, so the primary key of `payment_events` settles who gets a shared event id.
+
+## Rider locations
+
+Redis holds `riders:geo` (latest position), `riders:seen` (time of the last ping) and `riders:online` (riders the database has been told about). A ping writes the first two in one MULTI. Only a rider not yet in `riders:online` costs a database write, and they join that set after the write succeeds, so a failed write is tried again at the next ping.
+
+Every 2 s the sweep finds riders silent for 60 s, marks them offline in Postgres, then removes them from Redis in one script that spares anyone who has pinged meanwhile. The database goes first so that a failed write leaves them listed for the next sweep. Eligibility for an order never depends on the sweep: a search drops anyone older than 60 s by itself.
+
+At 10 times the load: the API keeps no state, so more copies can take pings; Redis would be split by city, since a search never crosses cities; history, if wanted, would be batched.
 
 ## Trade-offs so far
 
@@ -102,6 +111,8 @@ The webhook's plugin takes every body as raw bytes, so the signature is checked 
 | No user lookup when checking a token | Riders ping often | A deleted user's token still passes; queries are scoped to the id |
 | At most 2 password checks run at once, 20 wait, the rest get 429 | A flood of logins must not starve other requests | A flood can also delay real logins |
 | Callers get 10 s to send a request; shutdown cuts what is still open after 5 s | A stalled caller must not hold a connection or block a deploy | A very slow upload, or a long stream at shutdown, is cut |
+| Latest position only, in Redis | 20 writes a second at 100 riders stay off Postgres | No route history; positions are lost with Redis and return within 5 s |
+| Server time on pings, last to arrive wins | The brief gives no ping time, and a rider's clock cannot be trusted | A delayed ping can show an older position for up to 5 s |
 | No account lockout or per-IP limit | Anyone could lock the demo accounts; graders share one IP | Guessing is slowed only by the cap, so long passwords matter |
 | The payment is applied inside the request, not queued | It is one small write, and the order shows as paid as soon as the answer arrives | A provider burst waits on the database pool |
 | A repeated payment event answers 200, not an error | Providers resend when they miss an answer | A replay within 300 s is not reported as an attack |
