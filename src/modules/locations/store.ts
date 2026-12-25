@@ -4,6 +4,8 @@ import type { Redis } from 'ioredis';
 const GEO = 'riders:geo';
 /** When each rider last pinged, in server milliseconds. */
 const SEEN = 'riders:seen';
+/** Riders the database is known to have as online. Joined only after that write succeeds. */
+const ONLINE = 'riders:online';
 
 /** A rider silent for longer than this is offline. */
 export const OFFLINE_AFTER_MS = 60_000;
@@ -15,14 +17,23 @@ export interface Point {
 
 /**
  * Stores the latest position and the time it arrived, together. Pings carry no time of their own,
- * so the last to arrive wins. True if the rider was not in the position index before.
+ * so the last to arrive wins. True if the database still has to be told the rider is online.
  */
 export async function savePing(redis: Redis, riderId: string, { lat, lng }: Point, now = Date.now()): Promise<boolean> {
   // MULTI: nobody sees a position without its time. Redis wants longitude first.
-  const results = await redis.multi().geoadd(GEO, lng, lat, riderId).zadd(SEEN, now, riderId).exec();
+  const results = await redis
+    .multi()
+    .geoadd(GEO, lng, lat, riderId)
+    .zadd(SEEN, now, riderId)
+    .sismember(ONLINE, riderId)
+    .exec();
   const failed = results!.find(([error]) => error);
   if (failed) throw failed[0]!;
-  return results![0]![1] === 1;
+  return results![2]![1] === 0;
+}
+
+export async function rememberOnline(redis: Redis, riderId: string): Promise<void> {
+  await redis.sadd(ONLINE, riderId);
 }
 
 /**
@@ -52,6 +63,7 @@ export async function unknownRiders(redis: Redis, riderIds: string[]): Promise<s
 const REMOVE_IF_SILENT = `
 local fresh = {}
 for i = 2, #ARGV do
+  redis.call('SREM', KEYS[3], ARGV[i])
   local seen = redis.call('ZSCORE', KEYS[2], ARGV[i])
   if seen and tonumber(seen) >= tonumber(ARGV[1]) then
     table.insert(fresh, ARGV[i])
@@ -64,5 +76,5 @@ return fresh`;
 
 /** Removes those still silent and returns those who have pinged since. */
 export async function removeSilent(redis: Redis, riderIds: string[], now: number): Promise<string[]> {
-  return (await redis.eval(REMOVE_IF_SILENT, 2, GEO, SEEN, now - OFFLINE_AFTER_MS, ...riderIds)) as string[];
+  return (await redis.eval(REMOVE_IF_SILENT, 3, GEO, SEEN, ONLINE, now - OFFLINE_AFTER_MS, ...riderIds)) as string[];
 }

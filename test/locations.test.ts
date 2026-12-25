@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Redis } from 'ioredis';
+import type pg from 'pg';
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../src/logger.ts';
+import { recordPing } from '../src/modules/locations/service.ts';
 import { nearbyRiders, savePing } from '../src/modules/locations/store.ts';
 import { createSweeper } from '../src/modules/locations/sweep.ts';
 import { createRedis, waitForRedis } from '../src/redis.ts';
@@ -287,4 +289,39 @@ describe('going offline', () => {
     expect(looks).not.toHaveBeenCalled();
     looks.mockRestore();
   }, 120_000);
+});
+
+/** The real database, except that the next write fails as if the connection had dropped. */
+const failsOnce = () => {
+  let failed = false;
+  return {
+    query: (sql: string, values?: unknown[]) => {
+      if (!failed && sql.startsWith('UPDATE')) {
+        failed = true;
+        return Promise.reject(new Error('Connection terminated unexpectedly'));
+      }
+      return t.pool.query(sql, values);
+    },
+  } as unknown as pg.Pool;
+};
+
+describe('a database write that fails', () => {
+  it('does not leave a pinging rider offline', async () => {
+    const { rider } = await t.actors();
+    await expect(recordPing(redis, failsOnce(), rider, NEAR)).rejects.toThrow('Connection terminated');
+    await recordPing(redis, t.pool, rider, NEAR);
+
+    expect((await riderRow(rider)).is_online).toBe(true);
+  });
+
+  it('does not leave a silent rider online', async () => {
+    const { rider } = await t.actors();
+    await ping(rider, NEAR);
+    await age(rider, 61);
+    const sweep = createSweeper(redis, failsOnce());
+    await expect(sweep()).rejects.toThrow('Connection terminated');
+    await sweep();
+
+    expect((await riderRow(rider)).is_online).toBe(false);
+  });
 });
