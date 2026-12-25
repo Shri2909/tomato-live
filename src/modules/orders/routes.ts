@@ -70,7 +70,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: pg.Pool }> = async (app, {
       schema: {
         summary: 'Read an order',
         description:
-          'For its customer, restaurant and assigned rider, and for admin. Errors: 403 FORBIDDEN; 404 NOT_FOUND.',
+          'For its customer, restaurant, assigned or offered rider, and for admin. Errors: 403 FORBIDDEN; 404 NOT_FOUND.',
         params,
         response: { 200: orderSchema, 404: errorSchema, 503: errorSchema },
       },

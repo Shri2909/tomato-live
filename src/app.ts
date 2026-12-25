@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { clientErrorHandler } from './client-errors.ts';
 import { AppError, describeError, errorBody } from './errors.ts';
 import { authRoutes } from './modules/auth/routes.ts';
+import { dispatchRoutes } from './modules/dispatch/routes.ts';
 import { evalRoutes } from './modules/eval/routes.ts';
 import { healthRoutes, type HealthChecks } from './modules/health/routes.ts';
 import { locationRoutes } from './modules/locations/routes.ts';
@@ -105,6 +106,7 @@ export async function buildApp(deps: AppDeps) {
   await app.register(authRoutes, { db: deps.db });
   await app.register(orderRoutes, { db: deps.db });
   await app.register(paymentRoutes, { db: deps.db, secret: deps.webhookSecret });
+  await app.register(dispatchRoutes, { db: deps.db });
   if (deps.redis) {
     await app.register(locationRoutes, { db: deps.db, redis: deps.redis, sweepMs: deps.sweepMs });
   }

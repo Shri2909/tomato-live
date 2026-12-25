@@ -6,6 +6,7 @@ import { AppError } from '../../errors.ts';
 import { parseId } from '../../ids.ts';
 import type { Identity } from '../../plugins/auth.ts';
 import { endOffers } from '../dispatch/release.ts';
+import { hasPendingOffer } from '../dispatch/repo.ts';
 import * as repo from './repo.ts';
 import type { NewOrder, OrderJson, Status } from './schema.ts';
 import { checkTransition } from './transitions.ts';
@@ -91,7 +92,12 @@ function ownOrder(order: repo.OrderRow | undefined, caller: Identity): repo.Orde
 }
 
 export async function readOrder(pool: pg.Pool, caller: Identity, orderId: string): Promise<OrderJson> {
-  return repo.toOrderJson(ownOrder(await repo.findOrder(pool, parseId(orderId)), caller));
+  const order = await repo.findOrder(pool, parseId(orderId));
+  // A rider with a live offer may read the order before deciding.
+  if (order && caller.role === 'rider' && (await hasPendingOffer(pool, order.id, caller.sub))) {
+    return repo.toOrderJson(order);
+  }
+  return repo.toOrderJson(ownOrder(order, caller));
 }
 
 /** The only code that changes an order's status. */
