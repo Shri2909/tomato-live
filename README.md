@@ -2,7 +2,7 @@
 
 Order dispatch and live tracking backend.
 
-**Live:** https://tomato-live-9em7.onrender.com ([API docs](https://tomato-live-9em7.onrender.com/docs)), on Render's free plan, so the first request after a quiet period may be slow.
+**Live:** https://tomato-live-9em7.onrender.com ([API docs](https://tomato-live-9em7.onrender.com/docs)), on Render's free plan, which sleeps when idle: the first requests after a quiet period may be slow or get 502, so try again.
 
 ## Setup
 Needs Node 26 and Docker.
@@ -114,7 +114,7 @@ New riders are offline until they send a location.
 |---|---|
 | Foundation: config, errors, logging, docs, health, migrations | deployed |
 | Auth and roles: login, four roles, routes closed by default, seeded accounts, test hook | deployed |
-| Orders and status changes: no duplicates, legal changes only | built and tested locally, not deployed |
+| Orders and status changes: no duplicates, legal changes only | deployed |
 | Locations, dispatch, tracking, payments, AI support | not started |
 
 ## Known limits
