@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyBaseLogger, type FastifyReply } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import type pg from 'pg';
 import { AppError, describeError, errorBody } from './errors.ts';
+import { authRoutes } from './modules/auth/routes.ts';
 import { healthRoutes, type HealthChecks } from './modules/health/routes.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerDocs } from './plugins/docs.ts';
@@ -10,6 +12,7 @@ export interface AppDeps {
   logger: FastifyBaseLogger;
   checks: HealthChecks;
   jwtSecret: string;
+  db: pg.Pool;
   /** Releases database and Redis connections after in-flight requests finish. */
   close?: () => Promise<void>;
 }
@@ -60,6 +63,7 @@ export async function buildApp(deps: AppDeps) {
   await registerDocs(app);
   await registerAuth(app, deps.jwtSecret);
   await app.register(healthRoutes, { checks: deps.checks });
+  await app.register(authRoutes, { db: deps.db });
 
   return app;
 }

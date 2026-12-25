@@ -1,4 +1,5 @@
 import { Writable } from 'node:stream';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { buildApp } from '../src/app.ts';
@@ -17,7 +18,7 @@ const failWith = (code: string) => Object.assign(new Error('secret database deta
 let app: Awaited<ReturnType<typeof buildApp>>;
 
 beforeAll(async () => {
-  app = await buildApp({ logger: createLogger('info', sink), checks, jwtSecret: 'x'.repeat(32) });
+  app = await buildApp({ logger: createLogger('info', sink), checks, jwtSecret: 'x'.repeat(32), db: new pg.Pool() });
   // Test-only routes: they inherit the root parser, validators and error handler.
   const config = { access: 'public' as const };
   app.post('/t/echo', { config, schema: { body: z.object({ n: z.number().optional() }) } }, async (request) => request.body);

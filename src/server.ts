@@ -3,6 +3,7 @@ import { loadConfig, type Config } from './config.ts';
 import { migrateWithRetry } from './db/migrate.ts';
 import { createPool } from './db/pool.ts';
 import { createLogger } from './logger.ts';
+import { seedAccounts } from './modules/auth/seed.ts';
 import { createRedis, waitForRedis } from './redis.ts';
 
 let config: Config;
@@ -25,12 +26,14 @@ for (const event of ['uncaughtException', 'unhandledRejection'] as const) {
 
 await migrateWithRetry(config.DATABASE_URL, log);
 const pool = createPool(config.DATABASE_URL, log);
+await seedAccounts(pool, config.ADMIN_PASSWORD);
 const redis = createRedis(config.REDIS_URL, log);
 await waitForRedis(redis, 3_000).catch(() => log.warn('redis not ready, starting anyway'));
 
 const app = await buildApp({
   logger: log,
   jwtSecret: config.JWT_SECRET,
+  db: pool,
   checks: { db: () => pool.query('SELECT 1'), redis: () => redis.ping() },
   close: async () => {
     await pool.end();

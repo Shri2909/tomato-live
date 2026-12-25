@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { Writable } from 'node:stream';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import { createLogger } from '../src/logger.ts';
@@ -26,7 +27,7 @@ const routes: Record<string, Access | undefined> = {
 
 beforeAll(async () => {
   const checks = { db: async () => {}, redis: async () => {} };
-  app = await buildApp({ logger: createLogger('info', sink), checks, jwtSecret: secret });
+  app = await buildApp({ logger: createLogger('info', sink), checks, jwtSecret: secret, db: new pg.Pool() });
   for (const [name, access] of Object.entries(routes)) {
     app.post(`/t/${name}`, { config: access ? { access } : {} }, async (request) => ({ user: request.user ?? null }));
   }
@@ -71,6 +72,16 @@ describe('permission matrix', () => {
     expect(user).toMatchObject({ sub, role: 'customer' });
     expect(Object.keys(user).sort()).toEqual(['exp', 'iat', 'role', 'sub']);
     expect(user.exp - user.iat).toBe(7 * 24 * 60 * 60);
+  });
+
+  it('shows in the docs exactly which routes need a token', async () => {
+    const { paths } = (await app.inject('/docs/json')).json();
+    expect(paths['/t/customer'].post.security).toEqual([{ bearerAuth: [] }]);
+    expect(Object.keys(paths['/t/customer'].post.responses)).toEqual(expect.arrayContaining(['401', '403']));
+    expect(paths['/t/public'].post.security).toBeUndefined();
+    expect(paths['/api/auth/login'].post.security).toBeUndefined();
+    const body = paths['/api/auth/login'].post.requestBody.content['application/json'].schema;
+    expect(body.properties.email.example).toBe('customer@tomato.test');
   });
 
   it('checks the token before reading the body', async () => {

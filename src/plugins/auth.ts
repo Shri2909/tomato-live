@@ -1,7 +1,7 @@
 import fastifyJwt from '@fastify/jwt';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { AppError } from '../errors.ts';
+import { AppError, errorSchema } from '../errors.ts';
 
 export const ROLES = ['customer', 'restaurant', 'rider', 'admin'] as const;
 export type Role = (typeof ROLES)[number];
@@ -48,6 +48,17 @@ export async function registerAuth(app: FastifyInstance, secret: string): Promis
     sign: { algorithm: 'HS256', expiresIn: '7d' },
     // Only our own algorithm: the token header never chooses. "exp" is optional unless required here.
     verify: { algorithms: ['HS256'], requiredClaims: ['sub', 'role', 'exp'] },
+  });
+
+  // The docs show a padlock on exactly the routes this file protects.
+  app.addHook('onRoute', (route) => {
+    if (!Array.isArray(route.config?.access)) return;
+    const schema = route.schema ?? {};
+    route.schema = {
+      ...schema,
+      security: [{ bearerAuth: [] }],
+      response: { 401: errorSchema, 403: errorSchema, ...(schema.response as object | undefined) },
+    };
   });
 
   app.addHook('onRequest', async (request) => {
