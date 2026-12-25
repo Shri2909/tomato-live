@@ -1,0 +1,21 @@
+import { pino, type DestinationStream, type Logger } from 'pino';
+
+/** The tracking stream may carry its token in the URL, so it is cut out of logs. */
+export const scrubUrl = (url: string) => url.replace(/([?&]token=)[^&]*/gi, '$1[redacted]');
+
+export function createLogger(level: string, destination?: DestinationStream): Logger {
+  return pino(
+    {
+      level,
+      redact: ['req.headers.authorization', 'req.headers["x-signature"]', 'password', '*.password'],
+      serializers: {
+        req: (req: { method: string; url: string; ip?: string }) => ({
+          method: req.method,
+          url: scrubUrl(req.url),
+          ip: req.ip,
+        }),
+      },
+    },
+    destination,
+  );
+}
