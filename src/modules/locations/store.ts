@@ -35,3 +35,34 @@ export async function nearbyRiders(redis: Redis, { lat, lng }: Point, radiusKm: 
   const seen = await redis.zmscore(SEEN, ...ids);
   return ids.filter((_, i) => Number(seen[i]) >= now - OFFLINE_AFTER_MS);
 }
+
+/** Riders whose last ping is older than 60 s. A batch at a time; the next sweep takes the rest. */
+export async function silentRiders(redis: Redis, now: number): Promise<string[]> {
+  return redis.zrangebyscore(SEEN, '-inf', `(${now - OFFLINE_AFTER_MS}`, 'LIMIT', 0, 500);
+}
+
+/** The ones Redis has no ping time for, as after a restart. */
+export async function unknownRiders(redis: Redis, riderIds: string[]): Promise<string[]> {
+  if (riderIds.length === 0) return [];
+  const seen = await redis.zmscore(SEEN, ...riderIds);
+  return riderIds.filter((_, i) => seen[i] === null);
+}
+
+// One script, so no ping can land between looking at a rider and removing them.
+const REMOVE_IF_SILENT = `
+local fresh = {}
+for i = 2, #ARGV do
+  local seen = redis.call('ZSCORE', KEYS[2], ARGV[i])
+  if seen and tonumber(seen) >= tonumber(ARGV[1]) then
+    table.insert(fresh, ARGV[i])
+  else
+    redis.call('ZREM', KEYS[1], ARGV[i])
+    redis.call('ZREM', KEYS[2], ARGV[i])
+  end
+end
+return fresh`;
+
+/** Removes those still silent and returns those who have pinged since. */
+export async function removeSilent(redis: Redis, riderIds: string[], now: number): Promise<string[]> {
+  return (await redis.eval(REMOVE_IF_SILENT, 2, GEO, SEEN, now - OFFLINE_AFTER_MS, ...riderIds)) as string[];
+}

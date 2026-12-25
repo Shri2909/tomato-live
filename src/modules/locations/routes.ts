@@ -6,6 +6,7 @@ import { AppError, errorSchema } from '../../errors.ts';
 import { parseId } from '../../ids.ts';
 import { latitude, longitude } from '../orders/schema.ts';
 import { recordPing } from './service.ts';
+import { createSweeper } from './sweep.ts';
 
 /** The brief gives no body, so the same names as an order's delivery location are taken. */
 const locationBody = z
@@ -32,7 +33,25 @@ const locationBody = z
     return { lat, lng };
   });
 
-export const locationRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; redis: Redis }> = async (app, { db, redis }) => {
+export const locationRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; redis: Redis; sweepMs?: number }> = async (
+  app,
+  { db, redis, sweepMs = 2_000 },
+) => {
+  const sweep = createSweeper(redis, db);
+  let running: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    // Never two at once: a slow sweep is skipped over, not queued behind.
+    running ??= sweep()
+      .catch((err: unknown) => app.log.warn({ err }, 'offline sweep failed'))
+      .finally(() => {
+        running = undefined;
+      });
+  }, sweepMs);
+  app.addHook('preClose', async () => {
+    clearInterval(timer);
+    await running;
+  });
+
   app.post(
     '/api/riders/:id/location',
     {

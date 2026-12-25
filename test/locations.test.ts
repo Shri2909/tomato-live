@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Redis } from 'ioredis';
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../src/logger.ts';
 import { nearbyRiders, savePing } from '../src/modules/locations/store.ts';
+import { createSweeper } from '../src/modules/locations/sweep.ts';
 import { createRedis, waitForRedis } from '../src/redis.ts';
 import { expectError, NEAR, startApp, type TestApp } from './helpers/app.ts';
 
@@ -18,7 +20,8 @@ beforeAll(async () => {
     .start();
   redis = createRedis(`redis://${valkey.getHost()}:${valkey.getMappedPort(6379)}`, createLogger('silent'));
   await waitForRedis(redis, 3_000);
-  t = await startApp(createLogger('silent'), { redis });
+  // Its own timer is set far off, so it does not race the sweeps run by hand below.
+  t = await startApp(createLogger('silent'), { redis, sweepMs: 3_600_000 });
 }, 300_000);
 
 afterAll(async () => {
@@ -186,5 +189,102 @@ describe('Redis away', () => {
     expect(Date.now() - started).toBeLessThan(3_000);
     gone.disconnect();
     await other.stop();
+  }, 120_000);
+});
+
+const riderRow = async (rider: string) =>
+  (await t.pool.query('SELECT is_online, offline_since FROM riders WHERE id = $1', [rider])).rows[0];
+/** Makes the rider's last ping look this old. */
+const age = (rider: string, seconds: number) => redis.zadd('riders:seen', Date.now() - seconds * 1000, rider);
+const until = async (check: () => Promise<boolean>) => {
+  for (let tries = 0; tries < 100; tries++) {
+    if (await check()) return true;
+    await sleep(20);
+  }
+  return false;
+};
+
+describe('going offline', () => {
+  const sweeper = () => createSweeper(redis, t.pool);
+
+  it('takes a rider silent for over 60 s offline and out of both indexes', async () => {
+    const [silent, live] = [(await t.actors()).rider, (await t.actors()).rider];
+    await ping(silent, NEAR);
+    await ping(live, NEAR);
+    await age(silent, 61);
+    await age(live, 59);
+    await sweeper()();
+
+    expect(await riderRow(silent)).toMatchObject({ is_online: false, offline_since: expect.any(Date) });
+    expect(await riderRow(live)).toMatchObject({ is_online: true, offline_since: null });
+    expect([await redis.zrange('riders:geo', 0, -1), await redis.zrange('riders:seen', 0, -1)]).toEqual([[live], [live]]);
+  });
+
+  it('brings the rider back at their next ping', async () => {
+    const { rider } = await t.actors();
+    await ping(rider, NEAR);
+    await age(rider, 61);
+    await sweeper()();
+    await ping(rider, NEAR);
+
+    expect(await riderRow(rider)).toMatchObject({ is_online: true, offline_since: null });
+    expect(await nearbyRiders(redis, NEAR, 5)).toEqual([rider]);
+  });
+
+  it('keeps a rider online who pings while the sweep is taking them offline', async () => {
+    const { rider } = await t.actors();
+    await ping(rider, NEAR);
+    await age(rider, 61);
+
+    const holder = await t.pool.connect();
+    await holder.query('BEGIN');
+    await holder.query('SELECT 1 FROM riders WHERE id = $1 FOR UPDATE', [rider]);
+    const sweeping = sweeper()();
+    try {
+      await t.waitForBlocked(1);
+      await ping(rider, NEAR);
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+    await sweeping;
+
+    expect(await riderRow(rider)).toMatchObject({ is_online: true, offline_since: null });
+    expect(await nearbyRiders(redis, NEAR, 5)).toEqual([rider]);
+  });
+
+  it('after Redis loses its data, waits 60 s before taking a missing rider offline', async () => {
+    const [gone, back] = [(await t.actors()).rider, (await t.actors()).rider];
+    await ping(gone, NEAR);
+    await ping(back, NEAR);
+    await redis.flushall();
+
+    const sweep = sweeper();
+    const start = Date.now();
+    await sweep(start);
+    await sweep(start + 59_000);
+    expect((await riderRow(gone)).is_online).toBe(true);
+
+    await ping(back, NEAR);
+    await redis.zadd('riders:seen', start + 60_000, back); // the sweep below is told it is later than it is
+    await sweep(start + 61_000);
+    expect((await riderRow(gone)).is_online).toBe(false);
+    expect((await riderRow(back)).is_online).toBe(true);
+  });
+
+  it('is done by a timer while the server runs, and the timer stops with it', async () => {
+    const other = await startApp(createLogger('silent'), { redis, sweepMs: 50 });
+    const { rider } = await other.actors();
+    await savePing(redis, rider, NEAR, Date.now() - 61_000);
+    await other.pool.query('UPDATE riders SET is_online = true WHERE id = $1', [rider]);
+
+    const offline = async () =>
+      (await other.pool.query('SELECT is_online FROM riders WHERE id = $1', [rider])).rows[0].is_online === false;
+    expect(await until(offline)).toBe(true);
+    await other.stop();
+    const looks = vi.spyOn(redis, 'zrangebyscore');
+    await sleep(200);
+    expect(looks).not.toHaveBeenCalled();
+    looks.mockRestore();
   }, 120_000);
 });
