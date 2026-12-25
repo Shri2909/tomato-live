@@ -101,3 +101,57 @@ export async function hasPendingOffer(db: Db, orderId: string, riderId: string):
   );
   return rowCount! > 0;
 }
+
+export async function findOffer(db: Db, offerId: string) {
+  const { rows } = await db.query<{ order_id: string; rider_id: string; status: string }>(
+    'SELECT order_id, rider_id, status FROM offers WHERE id = $1',
+    [offerId],
+  );
+  return rows[0];
+}
+
+/** Changes nothing unless the offer is still pending and, by the database clock now, not expired. */
+export async function markAccepted(client: pg.PoolClient, offerId: string): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `UPDATE offers SET status = 'ACCEPTED', responded_at = clock_timestamp()
+     WHERE id = $1 AND status = 'PENDING' AND expires_at > clock_timestamp()`,
+    [offerId],
+  );
+  return rowCount === 1;
+}
+
+/** Changes nothing unless the order is still READY with no rider. */
+export async function assignRider(client: pg.PoolClient, orderId: string, riderId: string): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `UPDATE orders SET rider_id = $2, assigned_at = now(), updated_at = now(), version = version + 1
+     WHERE id = $1 AND status = 'READY' AND rider_id IS NULL`,
+    [orderId, riderId],
+  );
+  return rowCount === 1;
+}
+
+export async function dueOffers(db: Db) {
+  const { rows } = await db.query<{ id: string; order_id: string; rider_id: string }>(
+    `SELECT id, order_id, rider_id FROM offers WHERE status = 'PENDING' AND expires_at <= clock_timestamp()
+     ORDER BY expires_at LIMIT 500`,
+  );
+  return rows;
+}
+
+export async function lockRider(client: pg.PoolClient, riderId: string) {
+  await client.query('SELECT 1 FROM riders WHERE id = $1 FOR NO KEY UPDATE', [riderId]);
+}
+
+/** False if it is no longer pending, so its slot is given back by one caller only. */
+export async function markExpired(client: pg.PoolClient, offerId: string): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `UPDATE offers SET status = 'EXPIRED', responded_at = clock_timestamp()
+     WHERE id = $1 AND status = 'PENDING' AND expires_at <= clock_timestamp()`,
+    [offerId],
+  );
+  return rowCount === 1;
+}
+
+export async function freeSlot(client: pg.PoolClient, riderId: string) {
+  await client.query('UPDATE riders SET load = load - 1 WHERE id = $1', [riderId]);
+}

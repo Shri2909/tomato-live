@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { AppError, errorSchema } from '../../errors.ts';
 import { parseId } from '../../ids.ts';
-import { listOffers } from './offers.ts';
+import { acceptOffer, listOffers } from './offers.ts';
 
 const offerList = z.object({ offers: z.array(z.object({ offer_id: z.string(), order_id: z.string() })) });
 
@@ -27,6 +27,31 @@ export const dispatchRoutes: FastifyPluginAsyncZod<{ db: pg.Pool }> = async (app
         throw new AppError(403, 'FORBIDDEN', 'These are not your offers');
       }
       return { offers: await listOffers(db, riderId) };
+    },
+  );
+
+  app.post(
+    '/api/riders/:id/offers/:offerId/accept',
+    {
+      config: { access: ['rider'] },
+      schema: {
+        summary: 'Accept an offer within 30 seconds',
+        description:
+          'No body. A repeat answers 200. Errors: 403 FORBIDDEN (another rider); 404 NOT_FOUND; ' +
+          '409 OFFER_EXPIRED or OFFER_NOT_AVAILABLE.',
+        params: z.object({ id: z.string(), offerId: z.string() }),
+        response: {
+          200: z.object({ offer_id: z.string(), order_id: z.string(), status: z.literal('ACCEPTED') }),
+          404: errorSchema,
+          409: errorSchema,
+          503: errorSchema,
+        },
+      },
+    },
+    async (request) => {
+      const riderId = parseId(request.params.id).toLowerCase();
+      if (riderId !== request.user.sub) throw new AppError(403, 'FORBIDDEN', 'These are not your offers');
+      return acceptOffer(db, riderId, parseId(request.params.offerId).toLowerCase());
     },
   );
 };

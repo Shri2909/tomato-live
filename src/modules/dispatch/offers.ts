@@ -1,8 +1,9 @@
 import type { Redis } from 'ioredis';
 import type pg from 'pg';
 import { withTransaction } from '../../db/pool.ts';
+import { AppError } from '../../errors.ts';
 import { nearbyRiders } from '../locations/store.ts';
-import { insertEvent } from '../orders/repo.ts';
+import { insertEvent, lockOrder } from '../orders/repo.ts';
 import * as repo from './repo.ts';
 
 export interface PassOptions {
@@ -81,3 +82,62 @@ export async function stopStale(pool: pg.Pool, maxAgeMinutes: number): Promise<s
 }
 
 export const listOffers = (pool: pg.Pool, riderId: string) => repo.pendingOffers(pool, riderId);
+
+const notFound = () => new AppError(404, 'NOT_FOUND', 'Offer not found');
+const expired = () => new AppError(409, 'OFFER_EXPIRED', 'This offer has expired');
+const unavailable = () => new AppError(409, 'OFFER_NOT_AVAILABLE', 'This order is no longer available');
+
+/** A repeat by the same rider is answered like the first. A refusal changes nothing. */
+export async function acceptOffer(pool: pg.Pool, riderId: string, offerId: string) {
+  const found = await repo.findOffer(pool, offerId);
+  // Another rider's offer looks exactly like one that does not exist.
+  if (!found || found.rider_id !== riderId) throw notFound();
+  const accepted = { offer_id: offerId, order_id: found.order_id, status: 'ACCEPTED' as const };
+
+  return withTransaction(pool, async (client) => {
+    await lockOrder(client, found.order_id);
+    // Read again: it may have expired, been revoked or been accepted while we waited.
+    const { status } = (await repo.findOffer(client, offerId))!;
+    if (status === 'ACCEPTED' || status === 'COMPLETED') return accepted;
+    if (status === 'EXPIRED') throw expired();
+    if (status !== 'PENDING') throw unavailable();
+    if (!(await repo.markAccepted(client, offerId))) throw expired();
+    if (!(await repo.assignRider(client, found.order_id, riderId))) throw unavailable();
+    await insertEvent(client, {
+      orderId: found.order_id,
+      type: 'offer_accepted',
+      from: null,
+      to: null,
+      actorId: riderId,
+      meta: { offer_id: offerId, rider_id: riderId },
+    });
+    return accepted;
+  });
+}
+
+/** Ends offers past their 30 s and frees their slots. Returns how many this call ended. */
+export async function expireDue(pool: pg.Pool, onError?: (error: unknown, orderId: string) => void): Promise<number> {
+  let ended = 0;
+  for (const offer of await repo.dueOffers(pool)) {
+    try {
+      await withTransaction(pool, async (client) => {
+        await lockOrder(client, offer.order_id);
+        await repo.lockRider(client, offer.rider_id);
+        if (!(await repo.markExpired(client, offer.id))) return;
+        await repo.freeSlot(client, offer.rider_id);
+        await insertEvent(client, {
+          orderId: offer.order_id,
+          type: 'offer_expired',
+          from: null,
+          to: null,
+          actorId: null,
+          meta: { offer_id: offer.id, rider_id: offer.rider_id },
+        });
+        ended++;
+      });
+    } catch (error) {
+      onError?.(error, offer.order_id);
+    }
+  }
+  return ended;
+}
