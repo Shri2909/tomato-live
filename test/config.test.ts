@@ -7,6 +7,7 @@ const env = {
   JWT_SECRET: 'x'.repeat(32),
   // Same length as the organisers' secret (20 characters).
   WEBHOOK_SECRET: 'y'.repeat(20),
+  ADMIN_PASSWORD: 'p'.repeat(15),
 };
 
 describe('loadConfig', () => {
@@ -19,6 +20,17 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...env, ENABLE_EVAL_HOOKS: 'false' }).ENABLE_EVAL_HOOKS).toBe(false);
     expect(loadConfig({ ...env, ENABLE_EVAL_HOOKS: 'true' }).ENABLE_EVAL_HOOKS).toBe(true);
     expect(() => loadConfig({ ...env, ENABLE_EVAL_HOOKS: '1' })).toThrow('ENABLE_EVAL_HOOKS');
+  });
+
+  it('requires an admin password that can be used to log in', () => {
+    for (const ADMIN_PASSWORD of [undefined, 'p'.repeat(14), 'p'.repeat(129)]) {
+      expect(() => loadConfig({ ...env, ADMIN_PASSWORD })).toThrow('ADMIN_PASSWORD');
+    }
+    expect(loadConfig({ ...env, ADMIN_PASSWORD: 'p'.repeat(128) }).ADMIN_PASSWORD).toHaveLength(128);
+  });
+
+  it('refuses one key for two purposes', () => {
+    expect(() => loadConfig({ ...env, WEBHOOK_SECRET: env.JWT_SECRET })).toThrow('JWT_SECRET');
   });
 
   it('names the bad settings without printing their values', () => {
