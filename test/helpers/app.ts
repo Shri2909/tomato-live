@@ -9,16 +9,18 @@ import { createActors } from '../../src/modules/eval/service.ts';
 import type { Role } from '../../src/plugins/auth.ts';
 
 export const NEAR = { lat: 12.9716, lng: 77.5946 };
+export const WEBHOOK_SECRET = 'whsec_dummy_for_tests';
 
 /** A real Postgres and the whole app, for tests that go through the routes. */
-export async function startApp() {
+export async function startApp(logger = createLogger('silent')) {
   const postgres = await new PostgreSqlContainer('postgres:18-alpine').start();
   await migrate(postgres.getConnectionUri());
   const pool = createPool(postgres.getConnectionUri(), createLogger('silent'));
   const app = await buildApp({
-    logger: createLogger('silent'),
+    logger,
     checks: { db: async () => {}, redis: async () => {} },
     jwtSecret: 'x'.repeat(32),
+    webhookSecret: WEBHOOK_SECRET,
     db: pool,
   });
   await app.ready();

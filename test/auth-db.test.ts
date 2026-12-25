@@ -27,7 +27,7 @@ beforeAll(async () => {
   pool = createPool(postgres.getConnectionUri(), createLogger('silent'));
   // Two instances booting at the same moment.
   await Promise.all([seedAccounts(pool, adminPassword), seedAccounts(pool, adminPassword)]);
-  app = await buildApp({ logger: createLogger('info', sink), checks, jwtSecret: 'x'.repeat(32), db: pool });
+  app = await buildApp({ logger: createLogger('info', sink), checks, jwtSecret: 'x'.repeat(32), webhookSecret: 'whsec_dummy_for_tests', db: pool });
   await app.ready();
 }, 300_000);
 
@@ -108,7 +108,7 @@ describe('login', () => {
 
   it('answers 503, not 401, when the database is unreachable', async () => {
     const down = new pg.Pool({ connectionString: 'postgres://u:p@127.0.0.1:1/db' });
-    const broken = await buildApp({ logger: createLogger('silent'), checks, jwtSecret: 'x'.repeat(32), db: down });
+    const broken = await buildApp({ logger: createLogger('silent'), checks, jwtSecret: 'x'.repeat(32), webhookSecret: 'whsec_dummy_for_tests', db: down });
     const response = await broken.inject({ method: 'POST', url: '/api/auth/login', payload: admin });
     expect(response.statusCode).toBe(503);
     await broken.close();

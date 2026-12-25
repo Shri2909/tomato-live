@@ -27,7 +27,7 @@ const routes: Record<string, Access | undefined> = {
 
 beforeAll(async () => {
   const checks = { db: async () => {}, redis: async () => {} };
-  app = await buildApp({ logger: createLogger('info', sink), checks, jwtSecret: secret, db: new pg.Pool() });
+  app = await buildApp({ logger: createLogger('info', sink), checks, jwtSecret: secret, webhookSecret: 'whsec_dummy_for_tests', db: new pg.Pool() });
   for (const [name, access] of Object.entries(routes)) {
     app.post(`/t/${name}`, { config: access ? { access } : {} }, async (request) => ({ user: request.user ?? null }));
   }

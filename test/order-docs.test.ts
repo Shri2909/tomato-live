@@ -16,6 +16,7 @@ it('/docs says what an order needs, and its example works as sent', async () => 
     logger: createLogger('silent'),
     checks: { db: async () => {}, redis: async () => {} },
     jwtSecret: 'x'.repeat(32),
+    webhookSecret: 'whsec_dummy_for_tests',
     db: pool,
   });
 

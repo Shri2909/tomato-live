@@ -13,6 +13,7 @@ async function start(timeouts: Partial<AppDeps>) {
     logger: createLogger('silent'),
     checks: { db: async () => {}, redis: async () => {} },
     jwtSecret: 'x'.repeat(32),
+    webhookSecret: 'whsec_dummy_for_tests',
     db: new pg.Pool(),
     ...timeouts,
   });

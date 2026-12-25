@@ -8,6 +8,7 @@ import { authRoutes } from './modules/auth/routes.ts';
 import { evalRoutes } from './modules/eval/routes.ts';
 import { healthRoutes, type HealthChecks } from './modules/health/routes.ts';
 import { orderRoutes } from './modules/orders/routes.ts';
+import { paymentRoutes } from './modules/payments/routes.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerDocs } from './plugins/docs.ts';
 
@@ -15,6 +16,8 @@ export interface AppDeps {
   logger: FastifyBaseLogger;
   checks: HealthChecks;
   jwtSecret: string;
+  /** Signs payment webhooks. */
+  webhookSecret: string;
   db: pg.Pool;
   /** Exposes the unauthenticated test hooks. Off unless asked for. */
   evalHooks?: boolean;
@@ -95,6 +98,7 @@ export async function buildApp(deps: AppDeps) {
   await app.register(healthRoutes, { checks: deps.checks });
   await app.register(authRoutes, { db: deps.db });
   await app.register(orderRoutes, { db: deps.db });
+  await app.register(paymentRoutes, { db: deps.db, secret: deps.webhookSecret });
   if (deps.evalHooks) await app.register(evalRoutes, { db: deps.db });
 
   return app;

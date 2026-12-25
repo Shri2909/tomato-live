@@ -9,7 +9,8 @@ const schema = z.object({
   REDIS_URL: z.string().min(1),
   JWT_SECRET: z.string().min(32),
   // Chosen by the organisers, so no minimum length here.
-  WEBHOOK_SECRET: z.string().min(1),
+  // Trimmed: a line break pasted into a host's settings page would fail every signature.
+  WEBHOOK_SECRET: z.string().trim().min(1),
   // Seeded at boot. No default: a missing value must stop the server. Login accepts at most 128.
   ADMIN_PASSWORD: z.string().min(15).max(128),
   // Compared as text: z.coerce.boolean('false') would be true.

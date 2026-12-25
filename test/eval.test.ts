@@ -13,7 +13,7 @@ let pool: pg.Pool;
 let app: Awaited<ReturnType<typeof buildApp>>;
 
 const build = async (evalHooks: boolean) => {
-  const deps = { logger: createLogger('silent'), checks, jwtSecret: 'x'.repeat(32), db: pool, evalHooks };
+  const deps = { logger: createLogger('silent'), checks, jwtSecret: 'x'.repeat(32), webhookSecret: 'whsec_dummy_for_tests', db: pool, evalHooks };
   const built = await buildApp(deps);
   await built.ready();
   return built;

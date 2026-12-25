@@ -20,6 +20,12 @@ declare module 'fastify' {
     access?: Access;
   }
 }
+declare module 'fastify' {
+  interface FastifyInstance {
+    /** Every route that needs no token, as "METHOD /path". The docs pages are not listed. */
+    publicRoutes: string[];
+  }
+}
 declare module '@fastify/jwt' {
   interface FastifyJWT {
     payload: Identity;
@@ -50,8 +56,13 @@ export async function registerAuth(app: FastifyInstance, secret: string): Promis
     verify: { algorithms: ['HS256'], requiredClaims: ['sub', 'role', 'exp'] },
   });
 
+  app.decorate('publicRoutes', [] as string[]);
+
   // The docs show a padlock on exactly the routes this file protects.
   app.addHook('onRoute', (route) => {
+    if (route.config?.access === 'public') {
+      for (const method of [route.method].flat()) app.publicRoutes.push(`${method} ${route.url}`);
+    }
     if (!Array.isArray(route.config?.access)) return;
     const schema = route.schema ?? {};
     route.schema = {

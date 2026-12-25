@@ -85,7 +85,7 @@ export async function insertOrder(
 
 export async function insertEvent(
   client: pg.PoolClient,
-  event: { orderId: string; type: string; from: Status | null; to: Status; actorId: string | null; meta?: object },
+  event: { orderId: string; type: string; from: Status | null; to: Status | null; actorId: string | null; meta?: object },
 ) {
   await client.query(
     `INSERT INTO order_events (order_id, type, from_status, to_status, actor_id, meta)

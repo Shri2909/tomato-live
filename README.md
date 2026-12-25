@@ -31,6 +31,7 @@ Database migrations run automatically at startup.
 | `POST /api/orders` | Place an order (customer, with `Idempotency-Key`), see Orders |
 | `GET /api/orders/:id` | Read it: its customer, restaurant, assigned rider, or admin |
 | `POST /api/orders/:id/status` | `{"status","reason"?}`: move the order on, or cancel it |
+| `POST /api/payments/webhook` | Signed payment event from the mock provider, see Payments |
 | `GET /health`, `/health/ready` | Process is up; database and Redis are reachable |
 | `GET /docs` | OpenAPI UI (`/docs/json` for the document) |
 
@@ -86,7 +87,40 @@ A 503 does not say whether the work was done. Sending the same create again with
 
 Sending the current status again is 409 `ILLEGAL_TRANSITION`, naming that status. Delivering or cancelling frees the rider's slot and closes open offers. A cancelled paid order is not refunded (payments are a mock).
 
-Payments and dispatch are not built yet, so on a running server an order cannot be paid or given a rider: it can be placed, read and cancelled. The later steps are covered by tests that set payment and rider in the database.
+Dispatch is not built yet, so on a running server an order cannot be given a rider: it can be placed, paid, accepted, marked ready and cancelled. The later steps are covered by tests that set the rider in the database.
+
+## Payments
+
+The provider calls `POST /api/payments/webhook`. It needs no token; the signature proves who sent it.
+
+```
+X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
+
+{"id":"evt_1","type":"payment.succeeded","data":{"order_id":"<uuid>","amount":400}}
+```
+
+The key is `WEBHOOK_SECRET` exactly as set, any `whsec_` prefix included. The signature covers the bytes as sent. `t` may differ from the server's clock by 300 seconds either way. Spaces around the commas and uppercase hex are accepted. `amount` must equal the order's `total`, in the same unit.
+
+| Request | Answer |
+|---|---|
+| Valid payment | 200 `{"received":true}`; `payment_status` becomes `PAID`, `status` stays `PLACED` for the restaurant to accept |
+| The same event id again for that order | 200 `{"received":true,"duplicate":true}`, nothing changes |
+| A new event id for a paid order, or another event `type` | 200 `{"received":true}`, nothing changes |
+| Signature missing, malformed, wrong or too old | 401 `INVALID_SIGNATURE` |
+| Signed, but not JSON or a field missing or of the wrong type | 400 `VALIDATION_ERROR` |
+| Unknown order | 404 `NOT_FOUND` |
+| Amount differs from the total | 422 `AMOUNT_MISMATCH` |
+| Unpaid order that was cancelled | 409 `ORDER_CANCELLED` |
+| Event id already used for another order | 409 `EVENT_ID_REUSED` |
+
+A refused event is not recorded, so a corrected one can be sent under the same id. A 503 is safe to send again.
+
+To pay an order placed by the demo customer:
+
+```bash
+read -rs WEBHOOK_SECRET && export WEBHOOK_SECRET   # paste the server's secret; it is not echoed
+node scripts/pay.ts http://localhost:3000 <order-id>
+```
 
 ## Test logins
 Created at startup. These are demo accounts and their passwords are public on purpose.
@@ -115,12 +149,15 @@ New riders are offline until they send a location.
 | Foundation: config, errors, logging, docs, health, migrations | deployed |
 | Auth and roles: login, four roles, routes closed by default, seeded accounts, test hook | deployed |
 | Orders and status changes: no duplicates, legal changes only | deployed |
-| Locations, dispatch, tracking, payments, AI support | not started |
+| Payments: signed webhook, no double effect, accept only after payment | built and tested locally, not yet deployed |
+| Locations, dispatch, tracking, AI support | not started |
 
 ## Known limits
 - **A login flood can lock out real users.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. There is no per-IP or per-account limit, because either could lock out legitimate users who share an address or a demo account. Other endpoints do not use this queue, but a flood still uses CPU they need.
 - **The customer sets the prices.** There is no menu, so item prices come from the request and a customer can choose their own total. A real system would look prices up on the server.
 - **Misspelled fields are accepted.** The brief gives no order body, so unknown fields are ignored rather than refused. `"item"` for `"items"`, or `"Price"` for `"price"`, gives a 201 with the defaults, and `"address"` delivers to the restaurant. Check `total` and `delivery_location` in the answer.
+- **No refunds.** A paid order can still be cancelled, and nothing returns the money (payments are a mock). A payment refused for a cancelled order is only logged, not stored.
+- **Replays inside 300 seconds** are answered 200 with no effect, not refused, because an honest provider sends the same event again when it misses our answer.
 - **Idempotency keys never expire**, so the table grows by one row per order.
 - **A token outlives its user.** Placing an order with the token of a deleted user answers 500.
 
@@ -134,3 +171,4 @@ New riders are offline until they send a location.
 | 25 Dec | Claude Code: orders and state machine (plan, self-review of the plan, tests, code, docs) | Reviewed the plan over several rounds; decided the duplicate-request answers, who may cancel, and to keep client prices as a known limit; asked for proof against a real database, and had the three left-out delivery aliases added |
 | 25 Dec | Claude Code: probed the orders module over real HTTP, fixed five of the problems found | Told it not to trust its own earlier report; chose what to fix, kept unknown fields accepted, and asked what a timeout after a commit does, with proof |
 | 25 Dec | Claude Code: stress runs with database checks, and a second review by a fresh agent that broke guards on purpose | Asked for both; picked which problems to fix, which to put in the backlog, and to raise the limits without overflow |
+| 25 Dec | Claude Code: payment webhook (plan, two adversarial reviews of the plan, tests, code, a parallel load check, docs) | Had the plan attacked before approving it; asked for the order of checks to match the table, a `duplicate` flag, and tests for public routes, header forms, one id on two orders and 20 parallel payments on a small CPU |

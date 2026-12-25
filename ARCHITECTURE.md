@@ -1,6 +1,6 @@
 # Architecture
 
-One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation, login with roles, and orders with their status changes.
+One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation, login with roles, orders with their status changes, and the payment webhook.
 
 ## Diagram (target)
 
@@ -65,7 +65,7 @@ One check runs on every request. A route states `'public'` or a list of roles; a
 | `GET /health`, `/health/ready`, `/docs` | public | built |
 | `POST /api/auth/login` | public | built |
 | `POST /api/eval/actors` | public, only when the flag is on | built |
-| `POST /api/payments/webhook` | public, verified by signature | planned |
+| `POST /api/payments/webhook` | public, verified by signature | built |
 | `POST /api/orders` | customer | built |
 | `GET /api/orders/:id` | its customer, restaurant, assigned rider; admin (offered rider: with dispatch) | built |
 | `POST /api/orders/:id/status` | restaurant, rider, customer (own order), admin (cancel) | built |
@@ -80,6 +80,10 @@ One check runs on every request. A route states `'public'` or a list of roles; a
 One table in code (`orders/transitions.ts`) says which role may move an order from which status; only `changeStatus` writes the status. Each change locks the order row, checks, updates only if the status is still the expected one, and records an event, all in one transaction. Locks are always taken in the order order → rider → offer.
 
 Creating an order: return the stored answer if the key is known; otherwise take a transaction-level advisory lock on (customer, key), look again, and write the order, its event and the answer together. The table's primary key backs this up.
+
+## Payments
+
+The webhook's plugin takes every body as raw bytes, so the signature is checked over exactly what was sent; nothing is parsed until it passes. Then one transaction locks the order, checks the amount, looks up the event id, records it, marks the order paid and writes an order event. The order lock makes events for one order (and a cancel of it) take turns. Two orders hold different locks, so the primary key of `payment_events` settles who gets a shared event id.
 
 ## Trade-offs so far
 
@@ -99,3 +103,6 @@ Creating an order: return the stored answer if the key is known; otherwise take 
 | At most 2 password checks run at once, 20 wait, the rest get 429 | A flood of logins must not starve other requests | A flood can also delay real logins |
 | Callers get 10 s to send a request; shutdown cuts what is still open after 5 s | A stalled caller must not hold a connection or block a deploy | A very slow upload, or a long stream at shutdown, is cut |
 | No account lockout or per-IP limit | Anyone could lock the demo accounts; graders share one IP | Guessing is slowed only by the cap, so long passwords matter |
+| The payment is applied inside the request, not queued | It is one small write, and the order shows as paid as soon as the answer arrives | A provider burst waits on the database pool |
+| A repeated payment event answers 200, not an error | Providers resend when they miss an answer | A replay within 300 s is not reported as an attack |
+| Refused payment events are not stored | A corrected event must work under the same id | Only the log shows them |
