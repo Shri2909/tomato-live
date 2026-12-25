@@ -34,6 +34,7 @@ const app = await buildApp({
   logger: log,
   jwtSecret: config.JWT_SECRET,
   db: pool,
+  evalHooks: config.ENABLE_EVAL_HOOKS,
   checks: { db: () => pool.query('SELECT 1'), redis: () => redis.ping() },
   close: async () => {
     await pool.end();

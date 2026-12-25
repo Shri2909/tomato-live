@@ -4,6 +4,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import type pg from 'pg';
 import { AppError, describeError, errorBody } from './errors.ts';
 import { authRoutes } from './modules/auth/routes.ts';
+import { evalRoutes } from './modules/eval/routes.ts';
 import { healthRoutes, type HealthChecks } from './modules/health/routes.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerDocs } from './plugins/docs.ts';
@@ -13,6 +14,8 @@ export interface AppDeps {
   checks: HealthChecks;
   jwtSecret: string;
   db: pg.Pool;
+  /** Exposes the unauthenticated test hooks. Off unless asked for. */
+  evalHooks?: boolean;
   /** Releases database and Redis connections after in-flight requests finish. */
   close?: () => Promise<void>;
 }
@@ -64,6 +67,7 @@ export async function buildApp(deps: AppDeps) {
   await registerAuth(app, deps.jwtSecret);
   await app.register(healthRoutes, { checks: deps.checks });
   await app.register(authRoutes, { db: deps.db });
+  if (deps.evalHooks) await app.register(evalRoutes, { db: deps.db });
 
   return app;
 }
