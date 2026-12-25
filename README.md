@@ -29,10 +29,12 @@ Database migrations run automatically at startup.
 | `POST /api/auth/login` | `{"email","password"}` → `{"token","user":{"id","role"}}` |
 | `POST /api/eval/actors` | Test hook, see below |
 | `POST /api/orders` | Place an order (customer, with `Idempotency-Key`), see Orders |
-| `GET /api/orders/:id` | Read it: its customer, restaurant, assigned rider, or admin |
+| `GET /api/orders/:id` | Read it: its customer, restaurant, assigned or offered rider, or admin |
 | `POST /api/orders/:id/status` | `{"status","reason"?}`: move the order on, or cancel it |
 | `POST /api/payments/webhook` | Signed payment event from the mock provider, see Payments |
 | `POST /api/riders/:id/location` | `{"lat","lng"}` from that rider, see Rider locations |
+| `GET /api/riders/:id/offers` | `{"offers":[{"offer_id","order_id"}]}`: that rider or admin, see Dispatch |
+| `POST /api/riders/:id/offers/:offerId/accept` | Take the order, within 30 s, see Dispatch |
 | `GET /health`, `/health/ready` | Process is up; database and Redis are reachable |
 | `GET /docs` | OpenAPI UI (`/docs/json` for the document) |
 
@@ -88,8 +90,6 @@ A 503 does not say whether the work was done. Sending the same create again with
 
 Sending the current status again is 409 `ILLEGAL_TRANSITION`, naming that status. Delivering or cancelling frees the rider's slot and closes open offers. A cancelled paid order is not refunded (payments are a mock).
 
-Dispatch is not built yet, so on a running server an order cannot be given a rider: it can be placed, paid, accepted, marked ready and cancelled. The later steps are covered by tests that set the rider in the database.
-
 ## Payments
 
 The provider calls `POST /api/payments/webhook`. It needs no token; the signature proves who sent it.
@@ -135,6 +135,36 @@ POST /api/riders/<own id>/location      {"lat":12.9716,"lng":77.5946}   ->   200
 
 A ping overwrites the rider's last position in Redis; nothing is written to Postgres while the rider stays online. Pings carry no time of their own, so the last to arrive wins. A rider silent for 60 seconds is offline: searches leave them out at once, and a sweep every 2 seconds marks them offline. Their next ping brings them back.
 
+## Dispatch
+
+When an order is `READY`, it is offered to the nearest rider within 5 km of the restaurant who has pinged in the last 60 s and has a free slot. The request that marked it `READY` does not wait: a queue worker does the matching.
+
+```
+GET  /api/riders/<own id>/offers                     ->   200 {"offers":[{"offer_id","order_id"}]}
+POST /api/riders/<own id>/offers/<offer id>/accept   ->   200 {"offer_id","order_id","status":"ACCEPTED"}
+```
+
+| Accept | Answer |
+|---|---|
+| Within 30 s | 200; the rider is now on the order |
+| The same accept again | 200, nothing changes |
+| After 30 s | 409 `OFFER_EXPIRED` |
+| The order was cancelled meanwhile | 409 `OFFER_NOT_AVAILABLE` |
+| Unknown offer, or another rider's | 404 |
+
+- A pending offer holds one of the rider's slots, so a rider is never over capacity.
+- A lapsed offer goes to the next rider not yet offered this order. Once all have been, the one offered longest ago gets it again, after a 30 s rest.
+- With no rider free, orders wait, oldest first, and are looked at again when a slot frees, a rider comes online, and every 2 s.
+- An order `READY` for more than 15 minutes is no longer offered. It stays `READY` until the restaurant or an admin cancels it.
+- `DISPATCH_RADIUS_KM` and `DISPATCH_MAX_AGE_MINUTES` change the 5 km and 15 minutes.
+
+**Simulator.** Moves riders, places and pays orders, accepts and delivers, then checks that no order went to two riders, no rider went over capacity and everything was delivered. The server needs `ENABLE_EVAL_HOOKS=true`.
+
+```bash
+BASE_URL=http://localhost:3000 WEBHOOK_SECRET=... npx tsx scripts/simulate.ts                 # 300 orders in 2 minutes
+BASE_URL=http://localhost:3000 WEBHOOK_SECRET=... npx tsx scripts/simulate.ts --orders 200    # 200 orders, 100 moving riders
+```
+
 ## Test logins
 Created at startup. These are demo accounts and their passwords are public on purpose.
 
@@ -164,13 +194,17 @@ New riders are offline until their first location ping.
 | Orders and status changes: no duplicates, legal changes only | deployed |
 | Payments: signed webhook, no double effect, accept only after payment | deployed |
 | Rider locations: pings, nearest-rider search, offline after 60 s | built, tested and deployed |
-| Dispatch, tracking, AI support | not started |
+| Dispatch: offers, 30 s accept, capacity, retries | built and tested locally, not deployed |
+| Tracking, AI support | not started |
 
 ## Known limits
 - **A login flood can lock out real users.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. There is no per-IP or per-account limit, because either could lock out legitimate users who share an address or a demo account. Other endpoints do not use this queue, but a flood still uses CPU they need.
 - **The customer sets the prices.** There is no menu, so item prices come from the request and a customer can choose their own total. A real system would look prices up on the server.
 - **Misspelled fields are accepted.** The brief gives no order body, so unknown fields are ignored rather than refused. `"item"` for `"items"`, or `"Price"` for `"price"`, gives a 201 with the defaults, and `"address"` delivers to the restaurant. Check `total` and `delivery_location` in the answer.
 - **Positions are trusted.** A rider can report any place; there is no check against earlier positions.
+- **A rider who accepts and then disappears keeps the order** and the slot. It is not reassigned: the restaurant (before pickup) or an admin can cancel it.
+- **Dispatch is slow on a very small server.** Simulator, 300 orders in 2 minutes and 100 riders: on a developer laptop a rider saw each offer within about 1 s. With the server held to 0.1 CPU and 512 MB, all 300 were delivered correctly but the median wait for an offer was 33 to 89 s. Not yet measured on the live host.
+- **Matching is one order at a time**, nearest rider first. There is no batching or surge handling.
 - **If Redis loses its data**, riders reappear at their next ping. One who never pings again is marked offline 60 s later.
 - **No refunds.** A paid order can still be cancelled, and nothing returns the money (payments are a mock). A payment refused for a cancelled order is only logged, not stored.
 - **Replays inside 300 seconds** are answered 200 with no effect, not refused, because an honest provider sends the same event again when it misses our answer.
@@ -189,3 +223,4 @@ New riders are offline until their first location ping.
 | 25 Dec | Claude Code: stress runs with database checks, and a second review by a fresh agent that broke guards on purpose | Asked for both; picked which problems to fix, which to put in the backlog, and to raise the limits without overflow |
 | 25 Dec | Claude Code: payment webhook (plan, two adversarial reviews of the plan, tests, code, a parallel load check, docs) | Had the plan attacked before approving it; asked for the order of checks to match the table, a `duplicate` flag, and tests for public routes, header forms, one id on two orders and 20 parallel payments on a small CPU |
 | 25 Dec | Claude Code: rider locations (plan, audits of the plan, tests, code, a real-HTTP run, docs) | Had the plan audited twice and cut rider reassignment and an admin endpoint; asked whether a failed database write leaves a rider offline, which a test showed it did |
+| 25 Dec | Claude Code: hostile test of rider locations, a stuck-rider check, then dispatch (tests, code, simulator, docs) | Asked for both checks; put the minor findings in the backlog; had the stuck rider fixed and a rider with no database row skipped by dispatch |

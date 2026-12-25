@@ -67,11 +67,11 @@ One check runs on every request. A route states `'public'` or a list of roles; a
 | `POST /api/eval/actors` | public, only when the flag is on | built |
 | `POST /api/payments/webhook` | public, verified by signature | built |
 | `POST /api/orders` | customer | built |
-| `GET /api/orders/:id` | its customer, restaurant, assigned rider; admin (offered rider: with dispatch) | built |
+| `GET /api/orders/:id` | its customer, restaurant, assigned or offered rider; admin | built |
 | `POST /api/orders/:id/status` | restaurant, rider, customer (own order), admin (cancel) | built |
 | `POST /api/riders/:id/location` | that rider | built |
-| `POST /api/riders/:id/offers/:offerId/accept` | that rider | planned |
-| `GET /api/riders/:id/offers` | that rider, admin | planned |
+| `POST /api/riders/:id/offers/:offerId/accept` | that rider | built |
+| `GET /api/riders/:id/offers` | that rider, admin | built |
 | `GET /api/orders/:id/track` | the order's customer, admin | planned |
 | `POST /api/support/ask` | customer (own order), admin | planned |
 | `GET /api/admin/*` | admin | planned |
@@ -94,6 +94,28 @@ Every 2 s the sweep finds riders silent for 60 s, marks them offline in Postgres
 
 At 10 times the load: the API keeps no state, so more copies can take pings; Redis would be split by city, since a search never crosses cities; history, if wanted, would be batched.
 
+## Dispatch
+
+Postgres holds every order, offer and deadline. The BullMQ queue carries one kind of job, "look at the waiting orders", so losing Redis loses nothing.
+
+```mermaid
+flowchart LR
+  R[READY, delivery, cancel, rider online] -- after commit --> Q[queue: one pass running, one waiting]
+  T[1 s timer: expire offers, find waiting orders] --> Q
+  Q --> W[worker: oldest order first]
+  W --> G[Redis GEO: riders near the restaurant]
+  W --> P[(Postgres: lock order, take a slot, insert offer)]
+```
+
+| Question | What stops it |
+|---|---|
+| Two riders for one order? | Every change to an order's offers first locks the order row. Partial unique indexes allow one pending and one accepted offer per order |
+| A rider over capacity? | The slot is taken by `load = load + 1 WHERE load < capacity` when the offer is made, and a check constraint backs it |
+| Accept after 30 s? | The offer stores its expiry; accept compares it with the database clock after getting the lock |
+| A slot freed twice? | Only a call that changes an offer from pending (or accepted) frees it |
+
+Locks are taken in the order order → rider → offer. The pass skips an order someone else has locked instead of waiting for it.
+
 ## Trade-offs so far
 
 | Decision | Why | Cost |
@@ -105,6 +127,8 @@ At 10 times the load: the API keeps no state, so more copies can take pings; Red
 | Migrations run at startup | The host's free plan has no one-off jobs or shell | Slightly slower boot; instances wait on a lock |
 | `/health` does no I/O | A database blip should not make the host restart the service | Dependency state is only on `/health/ready` |
 | Request clients to Redis fail fast | A request must not hang while Redis is away | Brief 503 errors during a Redis outage |
+| One "pass" job, not one job per order or a delayed job per offer | Nothing to rebuild after Redis loses data; repeat triggers collapse | Every pass reads all waiting orders |
+| No reassignment of an accepted order | The food may already be with the rider | A vanished rider's order waits for a person |
 | Own short migration runner | Few files, easy to explain | No down migrations |
 | Passwords use Argon2id from `node:crypto` | OWASP's first choice, with no extra package | Needs Node 24.7 or later |
 | Tokens are HS256 and last 7 days, with no revocation or refresh | One service issues and checks them; long test runs must not expire | A leaked token works until it expires |
