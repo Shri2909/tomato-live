@@ -194,7 +194,7 @@ New riders are offline until their first location ping.
 | Orders and status changes: no duplicates, legal changes only | deployed |
 | Payments: signed webhook, no double effect, accept only after payment | deployed |
 | Rider locations: pings, nearest-rider search, offline after 60 s | built, tested and deployed |
-| Dispatch: offers, 30 s accept, capacity, retries | built and tested locally, not deployed |
+| Dispatch: offers, 30 s accept, capacity, retries | built, tested and deployed; slow under load on the free instance, see Known limits |
 | Tracking, AI support | not started |
 
 ## Known limits
@@ -203,7 +203,15 @@ New riders are offline until their first location ping.
 - **Misspelled fields are accepted.** The brief gives no order body, so unknown fields are ignored rather than refused. `"item"` for `"items"`, or `"Price"` for `"price"`, gives a 201 with the defaults, and `"address"` delivers to the restaurant. Check `total` and `delivery_location` in the answer.
 - **Positions are trusted.** A rider can report any place; there is no check against earlier positions.
 - **A rider who accepts and then disappears keeps the order** and the slot. It is not reassigned: the restaurant (before pickup) or an admin can cancel it.
-- **Dispatch is slow on a very small server.** Simulator, 300 orders in 2 minutes and 100 riders: on a developer laptop a rider saw each offer within about 1 s. With the server held to 0.1 CPU and 512 MB, all 300 were delivered correctly but the median wait for an offer was 33 to 89 s. Not yet measured on the live host.
+- **Dispatch is slow on the free host's size.** The live demo stays on Render's free instance (0.1 CPU), and under the brief's load an order can wait a minute or more for its first offer, where the brief asks for seconds. Measured with the simulator on a laptop, server held to each size, 300 orders in 2 minutes and 100 riders; time from `READY` until a rider saw the offer, one run each. All 300 were delivered in every run, with no order given to two riders and no rider over capacity.
+
+  | Server CPU | Riders check for offers every | p50 | p95 | worst |
+  |---|---|---|---|---|
+  | 0.1 | 1 s | 61.8 s | 83.0 s | 84.6 s |
+  | 0.1 | 5 s | 38.4 s | 48.3 s | 53.6 s |
+  | 0.5 | 1 s | 0.54 s | 0.98 s | 1.12 s |
+
+  The limit is CPU: the server uses all of its share handling requests, and matching gets what is left. With a few orders at a time the wait is short.
 - **Matching is one order at a time**, nearest rider first. There is no batching or surge handling.
 - **If Redis loses its data**, riders reappear at their next ping. One who never pings again is marked offline 60 s later.
 - **No refunds.** A paid order can still be cancelled, and nothing returns the money (payments are a mock). A payment refused for a cancelled order is only logged, not stored.

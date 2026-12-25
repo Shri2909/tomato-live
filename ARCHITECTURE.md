@@ -92,7 +92,21 @@ Redis holds `riders:geo` (latest position), `riders:seen` (time of the last ping
 
 Every 2 s the sweep finds riders silent for 60 s, marks them offline in Postgres, then removes them from Redis in one script that spares anyone who has pinged meanwhile. The database goes first so that a failed write leaves them listed for the next sweep. Eligibility for an order never depends on the sweep: a search drops anyone older than 60 s by itself.
 
-At 10 times the load: the API keeps no state, so more copies can take pings; Redis would be split by city, since a search never crosses cities; history, if wanted, would be batched.
+**How location writes scale.** A ping is 5 Redis commands (`MULTI`, `GEOADD`, `ZADD`, `SISMEMBER`, `EXEC`) and no Postgres write while the rider stays online. 100 riders pinging every 5 s are 20 pings a second.
+
+| Measured, 25 Dec | Result |
+|---|---|
+| Live free instance, 100 riders, 20 pings/s for 60 s | 1,200 of 1,200 answered 200; p50 238 ms, p95 1,047 ms |
+| Live free instance, 100 riders, 60 pings/s for 30 s | 1,800 of 1,800 answered 200; p50 148 ms, p95 484 ms |
+| Laptop, server held to 0.1 CPU and 512 MB, 120 pings/s for 10 s | 1,200 of 1,200 answered 200; p95 1.3 s |
+
+The live times include the network from the machine that sent them. None of this shows the limit of the design, only that the brief's load fits.
+
+At 10,000 riders (arithmetic, not measured): 2,000 pings and 10,000 Redis commands a second.
+
+- **API:** it keeps no rider state, so more copies can take pings. Running several copies has not been load tested.
+- **Sweep:** every copy runs its own, every 2 s, reading all online riders each time, and each takes at most 500 silent riders per sweep. With many copies it should become one job.
+- **Redis:** there is one geo index for everyone. A second Redis would need keys split by city, and riders would need a city; neither exists today.
 
 ## Dispatch
 
