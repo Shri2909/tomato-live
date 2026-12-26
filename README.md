@@ -274,7 +274,7 @@ New riders are offline until their first location ping.
 | Dispatch: offers, 30 s accept, capacity, retries | built, tested and deployed; load measurements on live and local differ, see Known limits |
 | Live tracking: status, rider position and ETA over SSE | built and tested; deployed, checked on live with one order |
 | AI support | built and tested; deployed, checked on live with the real model on one order through its states |
-| Bonus: rate limiting on order creation, pings and login | built and tested; not deployed yet |
+| Bonus: rate limiting on order creation, pings and login | built and tested; deployed, checked on live |
 
 ## Known limits
 - **A login flood can still slow real logins.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. One address is also limited (see Rate limits), but a flood from many addresses is not, and people behind one address share its 30. There is no per-account limit, which would let anyone lock the demo accounts.
