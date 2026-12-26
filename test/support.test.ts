@@ -717,6 +717,48 @@ describe('found by audit', () => {
   });
 });
 
+describe('a refund or cancel request the model passes over', () => {
+  async function late() {
+    const who = await w.place();
+    return { who, id: await order(who, { status: 'ACCEPTED', created: 2_000, accepted: 900 }) };
+  }
+
+  it('is still answered, along with the lookup the model picked', async () => {
+    const app = await support();
+    const { who, id } = await late();
+    model.state.reply = completion([call('classify_delay')]);
+    const body = grounded(await ask(app, who.customer, { order_id: id, question: 'why is my order late and can I get a refund?' }), id, 'ACCEPTED', 'llm');
+    expect(body.answer).toMatch(/cannot give or promise a refund.*restaurant is taking longer/);
+    expect(body.tool_calls).toEqual(['cannot_help', 'classify_delay']);
+  });
+
+  it('is named when the model only calls it off topic', async () => {
+    const app = await support();
+    const { who, id } = await late();
+    model.state.reply = completion([call('cannot_help', { topic: 'other' })]);
+    const body = (await ask(app, who.customer, { order_id: id, question: 'cancel my order' })).json();
+    expect(body.answer).toMatch(/cannot cancel an order/);
+    expect(body.answer).not.toMatch(/only help/);
+  });
+
+  it('is answered once when several orders are open', async () => {
+    const app = await support();
+    const { who } = await late();
+    await order(who);
+    const body = (await ask(app, who.customer, { question: 'where is it, I want a refund' })).json();
+    expect(body.answer.match(/cannot give or promise a refund/g)).toHaveLength(1);
+    expect(body.tool_calls).toEqual(['cannot_help', 'get_order_status']);
+  });
+
+  it('is not invented for "do not cancel"', async () => {
+    const app = await support();
+    const { who, id } = await late();
+    const body = (await ask(app, who.customer, { order_id: id, question: 'please do not cancel my order, where is it' })).json();
+    expect(body.answer).not.toMatch(/cannot cancel/);
+    expect(body.tool_calls).toEqual(['get_order_status']);
+  });
+});
+
 describe('guards', () => {
   it('reads the order again when it changes between the two reads', async () => {
     const who = await w.place();

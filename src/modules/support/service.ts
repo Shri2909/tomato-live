@@ -7,12 +7,14 @@ import { estimate, ride, PICKUP_SECONDS, STALE_AFTER_MS, type Position } from '.
 import { orderWithStops } from '../tracking/repo.ts';
 import { classifyDelay } from './delay.ts';
 import {
+  cannotLine,
   choiceByWords,
   languageOf,
   renderChoose,
   renderNoOrder,
   renderOrder,
   TOOLS,
+  withRequest,
   type Choice,
   type Facts,
   type Step,
@@ -175,17 +177,19 @@ export async function answer(
   if (target === undefined) return about(renderNoOrder(choiceByWords(question), voice), null, [], 'template');
 
   const picked = await choose(question);
-  const choice = picked ?? choiceByWords(question);
+  const { choice, also } = withRequest(picked ?? choiceByWords(question), question);
   const source = picked ? 'llm' : 'template';
   // Named for the lookups whose result is in the answer, and no others.
-  const toolCalls = choice.tool === TOOLS.cannot ? [TOOLS.cannot, TOOLS.status] : [choice.tool];
+  const toolCalls =
+    choice.tool === TOOLS.cannot ? [TOOLS.cannot, TOOLS.status] : also ? [TOOLS.cannot, choice.tool] : [choice.tool];
+  const refused = (text: string) => (also ? `${cannotLine(voice, also)} ${text}` : text);
   // Read after the model has answered, so nothing that changed while it was thinking is reported.
   if (several.length) {
     const listed = await Promise.all(several.slice(0, LISTED).map((row) => readOrder(deps, row.id, owner)));
-    return about(renderChoose(listed, several.length > LISTED, choice, voice), null, toolCalls, source);
+    return about(refused(renderChoose(listed, several.length > LISTED, choice, voice)), null, toolCalls, source);
   }
   const facts = await readOrder(deps, target, owner);
-  return about(renderOrder(facts, choice, voice), facts, toolCalls, source);
+  return about(refused(renderOrder(facts, choice, voice)), facts, toolCalls, source);
 }
 
 const MAX_LISTED_DELAYS = 100;

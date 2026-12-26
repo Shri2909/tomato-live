@@ -79,6 +79,17 @@ export function choiceByWords(question: string): Choice {
   return ABOUT_AN_ORDER.test(question) ? { tool: TOOLS.status } : cannot('other');
 }
 
+/**
+ * The model picks one lookup, so it can pass over a refund or cancel request made along with another
+ * question. The words add that refusal back.
+ */
+export function withRequest(choice: Choice, question: string): { choice: Choice; also: Topic | null } {
+  const words = choiceByWords(question);
+  if (words.tool !== TOOLS.cannot || words.topic === 'other' || words.topic === 'change') return { choice, also: null };
+  if (choice.tool !== TOOLS.cannot) return { choice, also: words.topic };
+  return { choice: choice.topic === 'other' ? words : choice, also: null };
+}
+
 /** Who is being told: a customer hears "your order", ops "the order". */
 export interface Voice {
   lang: Language;
@@ -115,7 +126,7 @@ const onlyOrders = ({ lang, admin }: Voice) =>
     hi: `मैं सिर्फ़ ${admin ? '' : 'आपके '}ऑर्डर के बारे में मदद कर सकता हूँ।`,
     hinglish: `Main sirf ${admin ? '' : 'aapke '}order mein madad kar sakta hoon.`,
   })[lang];
-const cannotLine = (voice: Voice, topic: Topic) => (topic === 'other' ? onlyOrders(voice) : CANNOT[topic][voice.lang]);
+export const cannotLine = (voice: Voice, topic: Topic) => (topic === 'other' ? onlyOrders(voice) : CANNOT[topic][voice.lang]);
 
 const PAID_AND_CANCELLED = line(
   'It was paid. Support cannot confirm any refund.',
