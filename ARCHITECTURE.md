@@ -190,7 +190,10 @@ question -> pick the order (code) -> owner check (SQL) -> model picks a tool -> 
 | ETA from straight lines and fixed speed | No road or traffic data | Rough, and can jump when a rider is assigned |
 | Latest position only, in Redis | 20 writes a second at 100 riders stay off Postgres | No route history; positions are lost with Redis and return within 5 s |
 | Server time on pings, last to arrive wins | The brief gives no ping time, and a rider's clock cannot be trusted | A delayed ping can show an older position for up to 5 s |
-| No account lockout or per-IP limit | Anyone could lock the demo accounts; graders share one IP | Guessing is slowed only by the cap, so long passwords matter |
+| No account lockout; only login is limited per IP | A per-account limit would let anyone lock the demo accounts | A guesser with many addresses is slowed only by the cap |
+| Token bucket in Redis, written by hand | The burst and the refill state the two needs directly, and every line can be explained; a fixed window lets through twice the limit at its edge | Our code to test, not a plugin's |
+| The rate limiter allows the request when Redis cannot answer | A limiter must never be the reason an order or a ping fails | No limit while Redis is away |
+| Order and ping limits are far above real use | The load test may send 300 orders from one customer | They stop runaway clients, not patient ones |
 | The payment is applied inside the request, not queued | It is one small write, and the order shows as paid as soon as the answer arrives | A provider burst waits on the database pool |
 | A repeated payment event answers 200, not an error | Providers resend when they miss an answer | A replay within 300 s is not reported as an attack |
 | Refused payment events are not stored | A corrected event must work under the same id | Only the log shows them |

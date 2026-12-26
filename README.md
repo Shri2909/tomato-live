@@ -124,6 +124,34 @@ read -rs WEBHOOK_SECRET && export WEBHOOK_SECRET   # paste the server's secret; 
 node scripts/pay.ts http://localhost:3000 <order-id>
 ```
 
+## Rate limits
+| Route | Counted per | Burst | Then |
+|---|---|---|---|
+| `POST /api/orders` | customer | 600 | 10 a second |
+| `POST /api/riders/:id/location` | rider | 60 | 5 a second |
+| `POST /api/auth/login` | caller's IP (IPv6: its /64) | 30 | 1 every 5 seconds |
+
+Past the limit the answer is 429 `RATE_LIMITED` with `Retry-After` (seconds). These routes also send `x-ratelimit-limit` and `x-ratelimit-remaining`. The payment webhook, the test hooks, offers and accept are not limited. `POST /api/support/ask` has its own limit (see AI support).
+
+See a 429 on the live demo, using pings (it creates one test rider, far from everyone, and sends 200 pings, 50 at a time):
+
+```bash
+U=https://tomato-live-9em7.onrender.com
+R=$(curl -s $U/api/eval/actors -H 'content-type: application/json' -d '{"riders":1,"near":{"lat":-45,"lng":-120}}')
+curl -s -Z --parallel-max 50 -o /dev/null -w '%{http_code}\n' -d '{"lat":-45,"lng":-120}' -H 'content-type: application/json' \
+  -H "authorization: Bearer $(echo "$R" | sed 's/.*"token":"\([^"]*\)".*/\1/')" \
+  "$U/api/riders/$(echo "$R" | sed 's/.*"id":"\([^"]*\)".*/\1/')/location?n=[1-200]" | sort | uniq -c
+```
+
+About 60 to 100 answers are 200 (the burst, plus what refilled while sending) and the rest 429.
+
+**Why the order limit is so generous.** The brief's load test is 300 orders in 2 minutes, and it may send them all from one customer, all at once, with retries. A bucket of 600 holds that twice. So it stops a runaway client, not a patient attacker. The ping limit is 25 times what a rider sends (one every 5 seconds).
+
+- **How:** a token bucket per caller in Redis, one short Lua script (`src/plugins/rate-limit.ts`), so requests in parallel or on two servers cannot take the same token.
+- **If Redis is down or slow** (no answer in 100 ms), the request is allowed, and Redis is not asked again for 5 seconds.
+- **Login** is limited only when `CLIENT_IP_HEADER` names a header the host's proxy sets (`cf-connecting-ip` on Render). `X-Forwarded-For` is never read.
+- **Off switch:** `RATE_LIMIT_ENABLED=false`.
+
 ## Rider locations
 
 A rider sends their position every 5 seconds:
@@ -246,9 +274,11 @@ New riders are offline until their first location ping.
 | Dispatch: offers, 30 s accept, capacity, retries | built, tested and deployed; load measurements on live and local differ, see Known limits |
 | Live tracking: status, rider position and ETA over SSE | built and tested; deployed, checked on live with one order |
 | AI support | built and tested; deployed, checked on live with the real model on one order through its states |
+| Bonus: rate limiting on order creation, pings and login | built and tested; not deployed yet |
 
 ## Known limits
-- **A login flood can lock out real users.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. There is no per-IP or per-account limit, because either could lock out legitimate users who share an address or a demo account. Other endpoints do not use this queue, but a flood still uses CPU they need.
+- **A login flood can still slow real logins.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. One address is also limited (see Rate limits), but a flood from many addresses is not, and people behind one address share its 30. There is no per-account limit, which would let anyone lock the demo accounts.
+- **Only three routes are rate limited.** Reads, status changes and streams are not, and neither is the open test hook.
 - **The customer sets the prices.** There is no menu, so item prices come from the request and a customer can choose their own total. A real system would look prices up on the server.
 - **Misspelled fields are accepted.** The brief gives no order body, so unknown fields are ignored rather than refused. `"item"` for `"items"`, or `"Price"` for `"price"`, gives a 201 with the defaults, and `"address"` delivers to the restaurant. Check `total` and `delivery_location` in the answer.
 - **Positions are trusted.** A rider can report any place; there is no check against earlier positions.
