@@ -120,6 +120,22 @@ describe('a good payment', () => {
   });
 });
 
+describe('an order priced by the total it was sent with', () => {
+  it('is paid by exactly that amount', async () => {
+    const who = await t.actors();
+    const placed = await t.app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { ...t.bearer(who.customer, 'customer'), 'idempotency-key': randomUUID() },
+      payload: { restaurant_id: who.restaurant, total: 500 },
+    });
+    const order = placed.json() as { id: string; total: number };
+    expectError(await send(event(order, { amount: 100 })), 422, 'AMOUNT_MISMATCH');
+    expect((await send(event(order, { amount: 500 }))).statusCode).toBe(200);
+    expect((await row(order.id)).payment_status).toBe('PAID');
+  });
+});
+
 describe('refused events change nothing', () => {
   it('401 without a good signature, with no reason given', async () => {
     const order = await placeOrder();
@@ -369,6 +385,7 @@ describe('around the webhook', () => {
     await app.ready();
     expect(app.publicRoutes.filter((route) => !route.startsWith('HEAD ')).sort()).toEqual(
       [
+        'GET /',
         'GET /health',
         'GET /health/ready',
         'POST /api/auth/login',

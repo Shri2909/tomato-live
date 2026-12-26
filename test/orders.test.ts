@@ -223,6 +223,74 @@ describe('Idempotency-Key', () => {
     expect(await orders()).toBe(1);
   });
 
+  it('takes the total sent when there are no items, as one item of that price', async () => {
+    const { restaurant, place } = await setup();
+    const order = (await place({ restaurant_id: restaurant, total: 500 })).json();
+    expect(order.total).toBe(500);
+    expect(order.items).toEqual([{ name: 'Item', price: 500, qty: 1 }]);
+  });
+
+  it('never lets a sent total change what the items add up to', async () => {
+    const { restaurant, place } = await setup();
+    const priced = await place({ restaurant_id: restaurant, total: 500, items: [{ price: 200, qty: 2 }] });
+    expect(priced.json().total).toBe(400);
+    const unpriced = await place({ restaurant_id: restaurant, total: 500, items: [{ name: 'Dosa' }] });
+    expect(unpriced.json().total).toBe(100);
+  });
+
+  it.each([0, -5, 99.5, '500', 2_147_483_648])('refuses a total of %j when there are no items', async (total) => {
+    const { restaurant, place, orders } = await setup();
+    expectError(await place({ restaurant_id: restaurant, total }), 400, 'VALIDATION_ERROR');
+    expect(await orders()).toBe(0);
+  });
+
+  it('treats a null total as not sent', async () => {
+    const { restaurant, place } = await setup();
+    expect((await place({ restaurant_id: restaurant, total: null })).json().total).toBe(100);
+  });
+
+  const HERE = { lat: 13.01, lng: 77.61 };
+  const THERE = { lat: 13.02, lng: 77.62 };
+
+  it.each([
+    ['deliveryLocation', { deliveryLocation: HERE }],
+    ['delivery', { delivery: HERE }],
+    ['customer_location', { customer_location: { latitude: 13.01, longitude: 77.61 } }],
+    ['top-level lat and lng', HERE],
+    ['top-level latitude and lon', { latitude: 13.01, lon: 77.61 }],
+  ])('delivers to %s', async (_name, sent) => {
+    const { restaurant, place } = await setup();
+    expect((await place({ restaurant_id: restaurant, ...sent })).json().delivery_location).toEqual(HERE);
+  });
+
+  it.each([
+    ['delivery_location over every other name', { delivery_location: HERE, dropoff: THERE, deliveryLocation: THERE, ...THERE }],
+    ['dropoff over the newer names', { dropoff: HERE, deliveryLocation: THERE, ...THERE }],
+    ['a named field over top-level lat and lng', { customer_location: HERE, ...THERE }],
+  ])('takes %s when they disagree', async (_name, sent) => {
+    const { restaurant, place } = await setup();
+    expect((await place({ restaurant_id: restaurant, ...sent })).json().delivery_location).toEqual(HERE);
+  });
+
+  it.each([
+    ['text under delivery', { delivery: 'express' }],
+    ['delivery details with no position', { delivery: { note: 'ring twice' } }],
+    ['a lone top-level lat', { lat: 13.01 }],
+  ])('still ignores %s', async (_name, sent) => {
+    const { restaurant, place } = await setup();
+    const response = await place({ restaurant_id: restaurant, ...sent });
+    expect(response.statusCode).toBe(201);
+  });
+
+  it.each([
+    ['deliveryLocation', { deliveryLocation: { lat: 90, lng: 0 } }],
+    ['delivery', { delivery: { lat: 13.01 } }],
+    ['top-level lat and lng', { lat: '13.01', lng: '77.61' }],
+  ])('refuses a bad position in %s', async (_name, sent) => {
+    const { restaurant, place } = await setup();
+    expectError(await place({ restaurant_id: restaurant, ...sent }), 400, 'VALIDATION_ERROR');
+  });
+
   it.each([
     ['an unknown field', { address: 'B' }],
     ['the ignored total', { total: 999 }],

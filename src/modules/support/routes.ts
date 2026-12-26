@@ -31,13 +31,33 @@ function createCounter() {
   };
 }
 
-const askBody = z.object({
-  question: z.string().trim().min(1).max(500),
-  // Any short text: a malformed id gets the same 404 as an unknown one.
-  order_id: z.string().max(64).optional(),
-  // The same field as some clients spell it. Ignoring it would answer about a different order.
-  orderId: z.string().max(64).optional(),
-});
+const question = z.string().trim().min(1).max(500);
+// Any short text: a malformed id gets the same 404 as an unknown one. Null is the same as left out.
+const orderId = z.string().max(64).nullish();
+
+const askBody = z
+  .object({
+    question: question.optional(),
+    // Other names for the question. Checked only if "question" is left out.
+    message: z.unknown().optional(),
+    query: z.unknown().optional(),
+    order_id: orderId,
+    // The same field as some clients spell it. Ignoring it would answer about a different order.
+    orderId,
+  })
+  .meta({
+    // For /docs only: the other names are accepted too, so the check itself is in the transform.
+    required: ['question'],
+    description: 'message and query are accepted as other names for question.',
+  })
+  .transform((body, ctx) => {
+    const asked = question.safeParse(body.question ?? body.message ?? body.query);
+    if (!asked.success) {
+      ctx.addIssue({ code: 'custom', path: ['question'], message: 'needs 1 to 500 characters of text' });
+      return z.NEVER;
+    }
+    return { question: asked.data, order_id: body.order_id ?? body.orderId ?? undefined };
+  });
 
 const askResponse = z.object({
   answer: z.string(),
@@ -85,7 +105,7 @@ export const supportRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; redis?: Redis; 
     },
     async (request) => {
       const asked = count(request.user.sub);
-      const { question, order_id = request.body.orderId } = request.body;
+      const { question, order_id } = request.body;
       const model = asked > WITH_MODEL ? async () => null : choose;
       return answer({ db, redis }, model, request.user, question, order_id);
     },

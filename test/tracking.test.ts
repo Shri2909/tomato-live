@@ -271,6 +271,24 @@ describe('following an order from placed to delivered', () => {
   });
 });
 
+describe('an order nobody will be offered any more', () => {
+  it('has no arrival time once the search has stopped', async () => {
+    const who = await w.place();
+    const orderId = await w.readyOrder(who, 16 * 60);
+    for (const end = Date.now() + 8_000; !(await w.events(orderId)).includes('dispatch_stopped'); await sleep(100)) {
+      if (Date.now() > end) throw new Error('the search never stopped');
+    }
+    const stream = await track(orderId, who.customer);
+    expect(await stream.next()).toMatchObject({ status: 'READY', eta_seconds: null, eta_basis: null, stale: true });
+  });
+
+  it('keeps its estimate while the search goes on', async () => {
+    const who = await w.place();
+    const stream = await track(await w.readyOrder(who, 60), who.customer);
+    expect(await stream.next()).toMatchObject({ status: 'READY', eta_basis: 'estimate' });
+  });
+});
+
 describe('who may follow an order', () => {
   it('is its customer or an admin, told before the stream starts', async () => {
     const who = await w.place();

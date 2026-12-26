@@ -21,6 +21,8 @@ export interface TrackedOrder {
   /** Milliseconds. */
   accepted_at: number | null;
   assigned_at: number | null;
+  /** Past the dispatch age limit: nobody will be offered it, so there is nothing to estimate. */
+  dispatch_stopped?: boolean;
 }
 
 export interface Position extends Point {
@@ -102,6 +104,9 @@ export function estimate(
     return { rider_location: null, eta_seconds: null, eta_basis: null, stale: false };
   }
   if (order.rider_id === null) {
+    if (order.status === 'READY' && order.dispatch_stopped) {
+      return { rider_location: null, eta_seconds: null, eta_basis: null, stale: true };
+    }
     const seconds = Math.max(PICKUP_SECONDS, prepLeft(order, now)) + ride(order.restaurant, order.delivery);
     return { rider_location: null, eta_seconds: Math.round(seconds), eta_basis: 'estimate', stale: true };
   }

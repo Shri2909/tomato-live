@@ -18,7 +18,8 @@ type Row = Omit<Tracked, 'restaurant' | 'delivery' | 'accepted_at' | 'assigned_a
 };
 
 const SELECT = `SELECT o.id, o.customer_id, o.status, o.payment_status, o.rider_id, o.version, o.restaurant_id,
-  o.delivery_lat, o.delivery_lng, o.accepted_at, o.assigned_at, r.lat AS restaurant_lat, r.lng AS restaurant_lng
+  o.delivery_lat, o.delivery_lng, o.accepted_at, o.assigned_at, r.lat AS restaurant_lat, r.lng AS restaurant_lng,
+  EXISTS (SELECT 1 FROM order_events e WHERE e.order_id = o.id AND e.type = 'dispatch_stopped') AS dispatch_stopped
   FROM orders o JOIN restaurants r ON r.id = o.restaurant_id`;
 
 async function select(db: pg.Pool, where: string, values: unknown[]): Promise<Tracked[]> {

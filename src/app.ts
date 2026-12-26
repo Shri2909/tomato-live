@@ -117,6 +117,8 @@ export async function buildApp(deps: AppDeps) {
 
   await registerDocs(app);
   await registerAuth(app, deps.jwtSecret);
+  // For someone who opens the bare address in a browser.
+  app.get('/', { config: { access: 'public' }, schema: { hide: true } }, (_request, reply) => reply.redirect('/docs'));
   if (deps.redis && deps.rateLimit) registerRateLimit(app, deps.redis, deps.rateLimit);
   await app.register(healthRoutes, { checks: deps.checks });
   await app.register(authRoutes, { db: deps.db });

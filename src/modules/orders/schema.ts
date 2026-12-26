@@ -36,25 +36,54 @@ const location = z.object({
   lon: longitude.optional(),
 });
 
-/** Unknown fields, "total" among them, are dropped. */
+/** Where to deliver can be under any of these. If two disagree, the first one in this list wins. */
+const DELIVERY_NAMES = [
+  'delivery_location',
+  'dropoff',
+  'location',
+  'deliveryLocation',
+  'delivery',
+  'customer_location',
+] as const;
+/** Names a caller may use for something else: read only if they hold a coordinate. */
+const LOOSE_NAMES: readonly string[] = ['deliveryLocation', 'delivery', 'customer_location'];
+const COORDINATES = Object.keys(location.shape);
+
+const holdsCoordinate = (value: unknown) =>
+  typeof value === 'object' && value !== null && COORDINATES.some((key) => key in value);
+const isEmptyObject = (value: unknown) => JSON.stringify(value) === '{}';
+
+/** Unknown fields are dropped. */
 export const orderBody = (exampleRestaurant: string) =>
   z
     .object({
       restaurant_id: z.string().max(100).optional(),
       restaurantId: z.string().max(100).optional(),
       items: z.array(item).min(1).max(MAX_ITEMS).optional(),
+      // Used only when there are no items, so it is checked only then.
+      total: z.unknown().optional(),
       delivery_location: location.optional(),
       // Other names for delivery_location. Checked only if one of them is the position used.
       dropoff: z.unknown().optional(),
       location: z.unknown().optional(),
+      deliveryLocation: z.unknown().optional(),
+      delivery: z.unknown().optional(),
+      customer_location: z.unknown().optional(),
+      // The same, written straight into the body. Read only when a pair is there and no name above is.
+      lat: z.unknown().optional(),
+      lng: z.unknown().optional(),
+      latitude: z.unknown().optional(),
+      longitude: z.unknown().optional(),
+      lon: z.unknown().optional(),
     })
     .meta({
       // For /docs only: restaurantId is also accepted, so the check itself is in the transform.
       required: ['restaurant_id'],
       description:
         'Only restaurant_id is required. items defaults to [{"name":"Item","price":100,"qty":1}], and so does ' +
-        'each value left out of an item. delivery_location (also dropoff or location) defaults to the ' +
-        'restaurant. total = sum of price x qty, at most 2147483647.',
+        'each value left out of an item. delivery_location (also dropoff, location, deliveryLocation, delivery, ' +
+        'customer_location, or lat and lng in the body itself) defaults to the restaurant. total = sum of price x qty, ' +
+        'at most 2147483647. A total in the request is used only when items is left out.',
       examples: [
         {
           restaurant_id: exampleRestaurant,
@@ -71,22 +100,36 @@ export const orderBody = (exampleRestaurant: string) =>
       const restaurant = body.restaurant_id ?? body.restaurantId;
       if (restaurant === undefined) return fail('restaurant_id', 'is required');
 
-      // The first of the three that is not an empty object. The main name wins.
-      const sent = (['delivery_location', 'dropoff', 'location'] as const).filter((name) => body[name] !== undefined);
-      const name = sent.find((candidate) => JSON.stringify(body[candidate]) !== '{}') ?? sent[0];
+      // The first one that is not an empty object.
+      const sent = DELIVERY_NAMES.filter((name) =>
+        LOOSE_NAMES.includes(name) ? holdsCoordinate(body[name]) : body[name] !== undefined,
+      );
+      let name: (typeof DELIVERY_NAMES)[number] | 'lat' | undefined =
+        sent.find((candidate) => !isEmptyObject(body[candidate])) ?? sent[0];
+      const topLevelPair =
+        (body.lat ?? body.latitude) !== undefined && (body.lng ?? body.longitude ?? body.lon) !== undefined;
+      if (topLevelPair && (name === undefined || isEmptyObject(body[name]))) name = 'lat';
       let delivery: { lat: number; lng: number } | null = null;
       if (name) {
-        const position = location.safeParse(body[name]);
+        const position = location.safeParse(name === 'lat' ? body : body[name]);
         const lat = position.data?.lat ?? position.data?.latitude;
         const lng = position.data?.lng ?? position.data?.longitude ?? position.data?.lon;
         if (lat === undefined || lng === undefined) return fail(name, 'needs a numeric lat and lng within range');
         delivery = { lat, lng };
       }
 
+      // With no items, a total sent becomes the price of the one default item. Items are never repriced.
+      let fallbackPrice = DEFAULT_ITEM.price;
+      if (body.items === undefined && body.total !== undefined && body.total !== null) {
+        const sentTotal = z.number().int().min(1).max(MAX_TOTAL).safeParse(body.total);
+        if (!sentTotal.success) return fail('total', `must be a whole number from 1 to ${MAX_TOTAL}`);
+        fallbackPrice = sentTotal.data;
+      }
+
       const lines: z.infer<typeof item>[] = body.items ?? [{}];
       const items = lines.map((line) => ({
         name: line.name ?? DEFAULT_ITEM.name,
-        price: line.price ?? DEFAULT_ITEM.price,
+        price: line.price ?? fallbackPrice,
         qty: line.qty ?? line.quantity ?? DEFAULT_ITEM.qty,
       }));
       if (items.reduce((sum, line) => sum + line.price * line.qty, 0) > MAX_TOTAL) {

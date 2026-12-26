@@ -1,8 +1,8 @@
 # Architecture
 
-One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation, login with roles, orders with their status changes, the payment webhook, rider locations, dispatch and live tracking.
+One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation, login with roles, orders with their status changes, the payment webhook, rider locations, dispatch, live tracking, AI support and rate limiting.
 
-## Diagram (target)
+## Diagram
 
 ```mermaid
 flowchart LR
@@ -74,7 +74,7 @@ One check runs on every request. A route states `'public'` or a list of roles; a
 | `GET /api/riders/:id/offers` | that rider, admin | built |
 | `GET /api/orders/:id/track` | the order's customer, admin | built |
 | `POST /api/support/ask` | customer (own order), admin | built |
-| `GET /api/admin/*` | admin | planned |
+| `GET /api/admin/delays` | admin | built |
 
 ## Orders
 

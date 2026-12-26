@@ -36,6 +36,13 @@ afterAll(() => app.close());
 const post = (payload: string, type = 'application/json') =>
   app.inject({ method: 'POST', url: '/t/echo', payload, headers: { 'content-type': type } });
 
+describe('the root address', () => {
+  it('sends a visitor to the API docs, without a token', async () => {
+    const response = await app.inject('/');
+    expect([response.statusCode, response.headers.location]).toEqual([302, '/docs']);
+  });
+});
+
 describe('one error format', () => {
   it.each([
     ['unknown route', () => app.inject('/nope'), 404, 'NOT_FOUND'],

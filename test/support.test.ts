@@ -154,6 +154,40 @@ describe('a working model', () => {
   });
 });
 
+describe('other ways of sending the question', () => {
+  it.each([
+    ['message', (id: string) => ({ message: 'where is my order?', order_id: id })],
+    ['query', (id: string) => ({ query: 'where is my order?', order_id: id })],
+    ['order_id null', () => ({ question: 'where is my order?', order_id: null })],
+    ['orderId null', () => ({ question: 'where is my order?', orderId: null })],
+    ['order_id null beside orderId', (id: string) => ({ question: 'where is my order?', order_id: null, orderId: id })],
+  ])('takes %s', async (_name, body) => {
+    const app = await support();
+    const who = await w.place();
+    const id = await order(who, { status: 'ACCEPTED' });
+    grounded(await ask(app, who.customer, body(id)), id, 'ACCEPTED', 'llm');
+  });
+
+  it('takes question over message and query when they differ', async () => {
+    const app = await support();
+    const who = await w.place();
+    await order(who);
+    await ask(app, who.customer, { question: 'where is it?', message: 'refund', query: 'cancel' });
+    expect(model.sent[0]!.body.messages[1].content).toBe('where is it?');
+  });
+
+  it.each([
+    ['nothing', {}],
+    ['an empty message', { message: '  ' }],
+    ['a message that is not text', { message: 5 }],
+    ['a long query', { query: 'x'.repeat(501) }],
+  ])('refuses %s', async (_name, body) => {
+    const app = await support();
+    const who = await w.place();
+    expectError(await ask(app, who.customer, body), 400, 'VALIDATION_ERROR');
+  });
+});
+
 describe('a model that misbehaves', () => {
   const cases: [string, object][] = [
     ['hangs', { delayMs: 5_000 }],

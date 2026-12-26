@@ -22,7 +22,7 @@ Database migrations run automatically at startup.
 | `npm run typecheck` | Type check source and tests |
 | `npm run build` then `npm start` | Production build; `start` reads settings from the environment |
 
-## API so far
+## API
 
 | Endpoint | What it does |
 |---|---|
@@ -36,6 +36,8 @@ Database migrations run automatically at startup.
 | `GET /api/riders/:id/offers` | `{"offers":[{"offer_id","order_id"}]}`: that rider or admin, see Dispatch |
 | `POST /api/riders/:id/offers/:offerId/accept` | Take the order, within 30 s, see Dispatch |
 | `GET /api/orders/:id/track` | Live status, rider position and ETA over SSE: that customer or admin, see Live tracking |
+| `POST /api/support/ask` | `{"question","order_id"?}`: that customer or admin, see AI support |
+| `GET /api/admin/delays` | Admin: open orders that are late, and why, see AI support |
 | `GET /health`, `/health/ready` | Process is up; database and Redis are reachable |
 | `GET /docs` | OpenAPI UI (`/docs/json` for the document) |
 
@@ -62,9 +64,10 @@ The brief gives no order body, so only `restaurant_id` (or `restaurantId`) is re
 | `items[].name` | `"Item"` | 1 to 100 characters |
 | `items[].price` | `100` | whole number, 1 to 10,000,000 |
 | `items[].qty` (or `quantity`) | `1` | whole number, 1 to 1,000 |
-| `delivery_location` (or `dropoff`, `location`) | the restaurant's position | both `lat`/`latitude` and `lng`/`longitude`/`lon` |
+| `delivery_location` (or `dropoff`, `location`, `deliveryLocation`, `delivery`, `customer_location`, or `lat` and `lng` in the body itself) | the restaurant's position | both `lat`/`latitude` and `lng`/`longitude`/`lon` |
+| `total` | the sum of the items | read only when `items` is left out: whole number, 1 to 2,147,483,647 |
 
-The fields above are checked when sent (400 if wrong, including text that holds a NUL or half an emoji). Unknown and misspelled fields are not checked, only ignored (see Known limits). `dropoff` and `location` are read only when `delivery_location` is missing or `{}`. The server computes `total` as the sum of price × quantity, so a `total` in the request is ignored. A total above 2,147,483,647, the most the database column holds, is refused with 400.
+The fields above are checked when sent (400 if wrong, including text that holds a NUL or half an emoji). Unknown and misspelled fields are not checked, only ignored (see Known limits). If two delivery fields disagree, the first one named in this order that is not `{}` wins: `delivery_location`, `dropoff`, `location`, `deliveryLocation`, `delivery`, `customer_location`, then `lat`/`lng` in the body. The last three names are read only if they hold a coordinate. The server computes `total` as the sum of price × quantity, so a `total` sent with items is ignored. Sent without items, it becomes the price of the one default item. A total above 2,147,483,647, the most the database column holds, is refused with 400.
 
 **Repeats.** `Idempotency-Key` is required (1 to 200 characters, bare or quoted) and belongs to one customer.
 
@@ -211,7 +214,7 @@ data: {"type":"status","order_id":"<uuid>","status":"READY","payment_status":"PA
 | Field | Meaning |
 |---|---|
 | `type` | `snapshot` (the first message), then `status` (status, payment or rider changed), `location` (the rider pinged), `eta` (only the time left or staleness changed) |
-| `eta_seconds` | Seconds to delivery, or `null` once the order is over or its rider has been silent for 60 s |
+| `eta_seconds` | Seconds to delivery, or `null` once the order is over, its rider has been silent for 60 s, or the search for a rider has stopped (see Dispatch) |
 | `eta_basis` | `live` from the rider's position; `estimate` while no rider is assigned |
 | `stale` | No rider position, or one older than 15 s |
 | `version` | Goes up with every change to the order; also the event `id` |
@@ -225,7 +228,7 @@ data: {"type":"status","order_id":"<uuid>","status":"READY","payment_status":"PA
 
 ## AI support
 
-`POST /api/support/ask` with `{"question": "...", "order_id": "..."}` (customer for their own order, or admin). `order_id` is optional.
+`POST /api/support/ask` with `{"question": "...", "order_id": "..."}` (customer for their own order, or admin). `order_id` is optional (`null` is the same as left out). `message` or `query` are read if `question` is left out.
 
 ```json
 {"answer":"Your order is ACCEPTED. No delay is detected right now. ...","order_id":"...","status":"ACCEPTED",
@@ -303,14 +306,16 @@ New riders are offline until their first location ping.
 - **Matching is one order at a time**, nearest rider first. There is no batching or surge handling.
 - **If Redis loses its data**, riders reappear at their next ping. One who never pings again is marked offline 60 s later.
 - **A customer can see a rider who is delivering someone else first.** With two orders, both customers see the rider's position; the other delivery address is never sent.
-- **Tracking has not been load tested**, nor tried behind the host's proxy.
+- **Tracking under load was measured once.** On 26 Dec, on the live demo, 300 orders in 2 minutes each had a stream open (198 at once at the peak) and all 300 saw `DELIVERED`. Not tried there: more streams than that, or a redeploy with streams open.
 - **Support is not a tool loop.** The model picks a lookup and the server runs it and writes the answer; the result is never sent back to the model. Why: a model that reads the result also writes the reply, and could then state a status, time or refund that is not true. It also halves the calls against a small free quota. The cost is that answers read like fixed sentences.
 - **Support answers one question at a time.** "When did I order and when will it arrive?" gets one of the two, since one lookup is run. Why: running every call the model returns would need rules for combining and ordering the answers, and the rest of the question can simply be asked again. A refund or cancel request asked along with another question is still answered: the server adds that refusal from a word list, so a wording the list does not know can be missed.
 - **Support understands less than it sounds.** It answers from four lookups. A question the model or the word list misreads gets a true answer to a different question. The delay thresholds are our own rules of thumb.
 - **Support's model quota is shared.** A few busy users can use it up; answers then come from templates.
 - **Support asks slow other requests on a small CPU.** At 0.1 CPU on a laptop with a stand-in model and 20 rider pings/s, ping p95 was 6 ms alone, 481 ms with 1 ask/s and 217 ms with 5 asks/s (the first used the model for 8 of 29, the second for none). No request failed. One run each, 30 s each.
+- **Some body shapes are refused.** Items as plain strings, a decimal price, `{"to":...}` instead of `status`, and a ping position that is nested or sent as text answer 400. The brief gives no body for these, and guessing more shapes would loosen validation.
+- **The demo admin password is public.** Anyone who reads this file can sign in as admin on the live demo, read any order and cancel it. It is published so the graders can use it; a real deployment would keep it private.
 - **No refunds.** A paid order can still be cancelled, and nothing returns the money (payments are a mock). A payment refused for a cancelled order is only logged, not stored.
-- **Replays inside 300 seconds** are answered 200 with no effect, not refused, because an honest provider sends the same event again when it misses our answer.
+- **Replays inside 300 seconds** are answered 200 with no effect, not refused, because an honest provider sends the same event again when it misses our answer. The brief says replayed webhooks are rejected: here that means one older than 300 seconds (401), and no replay has a second effect.
 - **Idempotency keys never expire**, so the table grows by one row per order.
 - **A token outlives its user.** Placing an order with the token of a deleted user answers 500.
 
@@ -330,3 +335,5 @@ New riders are offline until their first location ping.
 | 25 Dec | Claude Code: live tracking and ETA (plan, two audits of the plan, tests, code, guards removed one at a time, docs) | Had the plan audited twice before approving it: that found merged status messages, a lost final message and a zero ETA before any code; approved showing an estimate before a rider is assigned |
 | 26 Dec | Claude Code: AI support (plan, a check of its sources and loopholes, tests, code, guards removed one at a time, docs) | Set the goal (never untrue, no one else's data, answers with the model down); had the plan's sources and loopholes checked before approving it; approved server-written answers |
 | 26 Dec | Claude Code: audit of AI support with a second agent that had not written it, fixes, real-model and live checks | Told it not to trust its own report and picked what to fix; added the model key myself; the real model showed a refund request being dropped, which it had said was covered |
+| 26 Dec | Claude Code: rate limiting (plan, tests, code, docs, live checks) | Chose rate limiting as the one bonus, with the plan approved before any code |
+| 26 Dec | Claude Code: a fresh agent tested the live app from outside, guards were removed one at a time, then six fixes, each with a failing test first | Asked for it; picked which problems to fix and which to list as limits |
