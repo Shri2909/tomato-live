@@ -2,7 +2,7 @@
 import type { Status } from '../orders/schema.ts';
 import type { DelayReason } from './delay.ts';
 
-export const TOPICS = ['refund', 'cancel', 'change', 'other'] as const;
+export const TOPICS = ['refund', 'cancel', 'cancel_reason', 'change', 'other'] as const;
 export type Topic = (typeof TOPICS)[number];
 
 /** The tool names, in one place: the brief fixes none. */
@@ -31,6 +31,12 @@ export interface Facts {
   hasRider: boolean;
   /** The assigned rider has sent no position for too long, or positions cannot be read. */
   riderSilent: boolean;
+  /** Positions cannot be read at all: our fault, not the rider's. */
+  positionUnknown: boolean;
+  /** A position older than a few seconds, still used for the arrival time. */
+  positionOld: boolean;
+  /** A rider holds an offer for it right now. */
+  offerPending: boolean;
   /** Null whenever an arrival time would mislead. */
   etaSeconds: number | null;
   delay: DelayReason | null;
@@ -48,7 +54,13 @@ export const languageOf = (question: string): Language =>
 const REFUND = /refund|money back|my money|(paise|paisa) (wapas|vapas)|रिफंड|(पैसे|पैसा) ?वापस/i;
 const CANCEL = /\bcancel\b|cancel (kar|it)|कैंसल|कैंसिल|रद्द कर/i;
 const CHANGE = /\b(change|modify|edit|add|remove)\b.*\b(order|address|item)|\bbadal|बदल/i;
-const TIMELINE = /timeline|history|when did/i;
+const TIMELINE = /timeline|history|when did|what time did|what('s| has)? happened|so far/i;
+/** "How long" asks for the arrival time, though "kitni der" holds the word for delay. */
+const HOW_LONG = /how (long|much (more )?time)|kitn[ai] (der|time|samay)|कितनी देर|कितना (समय|टाइम)/i;
+/** "Do not cancel" asks for the opposite of cancelling. */
+const NOT_CANCEL = /\b(do not|don't|dont|never|not to) cancel\b|\bcancel (mat|na) \S+|रद्द मत|कैंसल मत/gi;
+const WHY_CANCELLED =
+  /\b(why|kyu|kyun|kyon)\b.*cancel|cancel.*\b(why|kyu|kyun|kyon)\b|क्यों.*(रद्द|कैंसल|कैंसिल)|(रद्द|कैंसल|कैंसिल).*क्यों/i;
 const DELAY = /\b(why|late|delay|delayed|der|kyu|kyun|kyon)\b|देर|क्यों/i;
 const ABOUT_AN_ORDER =
   /order|where|status|\beta\b|deliver|rider|food|arriv|track|time|when|kahan|kaha|kab|khana|ऑर्डर|आर्डर|कहाँ|कहां|कब|खाना|डिलीवरी|राइडर/i;
@@ -57,9 +69,12 @@ const ABOUT_AN_ORDER =
 export function choiceByWords(question: string): Choice {
   const cannot = (topic: Topic): Choice => ({ tool: TOOLS.cannot, topic });
   if (REFUND.test(question)) return cannot('refund');
-  if (CANCEL.test(question)) return cannot('cancel');
+  const asked = question.replace(NOT_CANCEL, ' ');
+  if (WHY_CANCELLED.test(asked)) return cannot('cancel_reason');
+  if (CANCEL.test(asked)) return cannot('cancel');
   if (CHANGE.test(question)) return cannot('change');
   if (TIMELINE.test(question)) return { tool: TOOLS.timeline };
+  if (HOW_LONG.test(question)) return { tool: TOOLS.status };
   if (DELAY.test(question)) return { tool: TOOLS.delay };
   return ABOUT_AN_ORDER.test(question) ? { tool: TOOLS.status } : cannot('other');
 }
@@ -87,6 +102,11 @@ const CANNOT: Record<Exclude<Topic, 'other'>, Line> = {
     'Support refund nahi de sakta aur uska vaada bhi nahi kar sakta.',
   ),
   cancel: line('Support cannot cancel an order.', 'सपोर्ट ऑर्डर रद्द नहीं कर सकता।', 'Support order cancel nahi kar sakta.'),
+  cancel_reason: line(
+    'Support cannot tell you why an order was cancelled.',
+    'सपोर्ट यह नहीं बता सकता कि ऑर्डर क्यों रद्द हुआ।',
+    'Support yeh nahi bata sakta ki order kyu cancel hua.',
+  ),
   change: line('Support cannot change an order.', 'सपोर्ट ऑर्डर बदल नहीं सकता।', 'Support order change nahi kar sakta.'),
 };
 const onlyOrders = ({ lang, admin }: Voice) =>
@@ -123,6 +143,22 @@ const RIDER_SILENT = line(
   'Rider ki location update nahi ho rahi, isliye pahunchne ka time nahi bata sakte.',
 );
 
+const POSITION_UNKNOWN = line(
+  "I cannot read the rider's location right now, so there is no arrival time.",
+  'अभी राइडर की लोकेशन पढ़ी नहीं जा पा रही, इसलिए पहुँचने का समय नहीं बताया जा सकता।',
+  'Abhi rider ki location padh nahi paa rahe, isliye pahunchne ka time nahi bata sakte.',
+);
+const POSITION_OLD = line(
+  "The rider's location is a little old, so the time may be off.",
+  'राइडर की लोकेशन थोड़ी पुरानी है, इसलिए समय आगे-पीछे हो सकता है।',
+  'Rider ki location thodi purani hai, isliye time aage-peeche ho sakta hai.',
+);
+const OFFER_PENDING = line(
+  'A rider has been offered this order and has not accepted yet.',
+  'एक राइडर को यह ऑर्डर दिया गया है, उसने अभी स्वीकार नहीं किया है।',
+  'Ek rider ko yeh order offer hua hai, usne abhi accept nahi kiya hai.',
+);
+
 const DELAYS: Record<DelayReason, Line | null> = {
   PAYMENT_PENDING: line(
     'It is held up because the payment is still pending.',
@@ -153,10 +189,11 @@ const DELAYS: Record<DelayReason, Line | null> = {
 };
 const NO_DELAY = line('No delay is detected right now.', 'अभी कोई देरी नहीं दिख रही।', 'Abhi koi delay nahi dikh raha.');
 const WAITING_FOR_PAYMENT = line('It is waiting for payment.', 'यह भुगतान का इंतज़ार कर रहा है।', 'Yeh payment ka wait kar raha hai.');
+// A finished order may have been late: say nothing either way.
 const CLOSED = line(
-  'It is closed, so there is no delay to report.',
-  'यह ऑर्डर बंद हो चुका है, इसलिए कोई देरी दर्ज नहीं है।',
-  'Yeh order band ho chuka hai, isliye koi delay nahi hai.',
+  'It is closed, so I cannot tell you about past delays.',
+  'यह ऑर्डर बंद हो चुका है, इसलिए पिछली देरी के बारे में नहीं बता सकते।',
+  'Yeh order band ho chuka hai, isliye purane delay ke baare mein nahi bata sakte.',
 );
 
 function eta(facts: Facts, { lang }: Voice): string | null {
@@ -199,21 +236,30 @@ const timeline = (facts: Facts, { lang }: Voice) =>
     .map(({ step, at }) => `${STEPS[step][lang]} ${clock.format(at)}`)
     .join('; ')}.`;
 
+/** A rider holding an offer makes "no rider" the wrong thing to say. */
+function delayLine(facts: Facts, lang: Language): string | undefined {
+  const searching = facts.delay === 'NO_RIDER_AVAILABLE' || facts.delay === 'OFFERS_TIMED_OUT';
+  if (searching && facts.offerPending) return OFFER_PENDING[lang];
+  return facts.delay ? DELAYS[facts.delay]?.[lang] : undefined;
+}
+
 /** The answer about one order. */
 export function renderOrder(facts: Facts, choice: Choice, voice: Voice): string {
   const { lang } = voice;
   const open = facts.status !== 'DELIVERED' && facts.status !== 'CANCELLED';
-  const delay = facts.delay && DELAYS[facts.delay];
+  const blind = facts.riderSilent || facts.positionUnknown;
   const lines = [
     choice.tool === TOOLS.cannot ? cannotLine(voice, choice.topic) : null,
     statusLine(voice, facts.status),
     facts.status === 'CANCELLED' ? (facts.paid ? PAID_AND_CANCELLED : NOT_PAID_AND_CANCELLED)[lang] : null,
     open && !facts.paid ? NOT_PAID[lang] : null,
-    delay?.[lang],
+    delayLine(facts, lang),
     open && facts.dispatchStopped && !facts.hasRider ? SEARCH_STOPPED[lang] : null,
     open && facts.riderSilent ? RIDER_SILENT[lang] : null,
+    open && facts.positionUnknown ? POSITION_UNKNOWN[lang] : null,
     eta(facts, voice),
-    choice.tool === TOOLS.delay && facts.delay === 'ON_TIME'
+    open && facts.positionOld && facts.etaSeconds !== null ? POSITION_OLD[lang] : null,
+    choice.tool === TOOLS.delay && facts.delay === 'ON_TIME' && !blind
       ? (facts.paid ? NO_DELAY : WAITING_FOR_PAYMENT)[lang]
       : null,
     choice.tool === TOOLS.delay && !open ? CLOSED[lang] : null,
@@ -222,15 +268,12 @@ export function renderOrder(facts: Facts, choice: Choice, voice: Voice): string 
   return lines.filter(Boolean).join(' ');
 }
 
-/** Several orders are open: say what each is doing and ask which one is meant. */
+/** Several orders are open: answer the question for each, and ask which one is meant. */
 export function renderChoose(orders: Facts[], more: boolean, choice: Choice, voice: Voice): string {
   const { lang } = voice;
-  const list = orders
-    .map((o) => {
-      const delay = o.delay && DELAYS[o.delay];
-      return `${o.id}: ${o.status}.${delay ? ` ${delay[lang]}` : ''}`;
-    })
-    .join(' | ');
+  // What support cannot do is said once; each order then gets its plain status.
+  const each: Choice = choice.tool === TOOLS.cannot ? { tool: TOOLS.status } : choice;
+  const list = orders.map((o) => `${o.id}: ${renderOrder(o, each, voice)}`).join(' | ');
   const count = more
     ? { en: `more than ${orders.length}`, hi: `${orders.length} से ज़्यादा`, hinglish: `${orders.length} se zyada` }[lang]
     : String(orders.length);

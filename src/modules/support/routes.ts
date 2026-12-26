@@ -35,6 +35,8 @@ const askBody = z.object({
   question: z.string().trim().min(1).max(500),
   // Any short text: a malformed id gets the same 404 as an unknown one.
   order_id: z.string().max(64).optional(),
+  // The same field as some clients spell it. Ignoring it would answer about a different order.
+  orderId: z.string().max(64).optional(),
 });
 
 const askResponse = z.object({
@@ -83,7 +85,7 @@ export const supportRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; redis?: Redis; 
     },
     async (request) => {
       const asked = count(request.user.sub);
-      const { question, order_id } = request.body;
+      const { question, order_id = request.body.orderId } = request.body;
       const model = asked > WITH_MODEL ? async () => null : choose;
       return answer({ db, redis }, model, request.user, question, order_id);
     },
@@ -96,7 +98,7 @@ export const supportRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; redis?: Redis; 
       schema: {
         summary: 'Open orders that are late',
         description:
-          'Orders of the last 24 hours that are late or whose rider has sent no position for a minute, oldest first, at most 100. The reasons come from fixed rules.',
+          'Orders of the last 24 hours that are late or whose rider has sent no position for a minute, oldest first, at most 100, paid orders first. The reasons come from fixed rules.',
         response: { 200: delaysResponse },
       },
     },

@@ -207,10 +207,10 @@ data: {"type":"status","order_id":"<uuid>","status":"READY","payment_status":"PA
 **The model only picks the lookup. The server writes every sentence.** The model sees the question and four tools (`get_order_status`, `get_order_timeline`, `classify_delay`, `cannot_help`), and its reply is reduced to a tool name and a topic. Text it writes is thrown away, so it cannot invent a status, an arrival time, a rider or a refund. It never sees the order, and the tools take no order id: the server picks the order and checks it belongs to the caller before the model is called. The facts are read after the model answers.
 
 - **Model down, slow, out of quota or no key:** still 200, with the same facts, `source: "template"`, and the lookup chosen by a word list.
-- **Which order:** `order_id`, else an id written in the question, else your open order from the last 24 hours. Several open: each is listed with its status. None open: the latest one. Someone else's order and an unknown id both get the same 404.
+- **Which order:** `order_id`, else an id written in the question, else your open order from the last 24 hours. Several open: the question is answered for each of the newest three, and you are asked which one you mean. `orderId` is read the same as `order_id`. None open: the latest one. Someone else's order and an unknown id both get the same 404.
 - **Languages:** English, Hindi and Hinglish.
-- **No arrival time** when it would mislead: unpaid, restaurant late, rider search stopped, or rider position older than 60 s.
-- **Delay reasons** come from fixed rules over order times: `PAYMENT_PENDING`, `RESTAURANT_SLOW`, `OFFERS_TIMED_OUT`, `NO_RIDER_AVAILABLE`, `RIDER_EN_ROUTE_DELAY`, else `ON_TIME`. `GET /api/admin/delays` lists open orders that are late or whose rider has gone quiet.
+- **No arrival time** when it would mislead: unpaid, restaurant late, no rider found or the search stopped, or rider position older than 60 s or unreadable. A position older than 15 s is flagged as possibly off.
+- **Delay reasons** come from fixed rules over order times: `PAYMENT_PENDING`, `RESTAURANT_SLOW`, `OFFERS_TIMED_OUT`, `NO_RIDER_AVAILABLE`, `RIDER_EN_ROUTE_DELAY`, else `ON_TIME`. `GET /api/admin/delays` lists open orders that are late or whose rider has gone quiet, paid orders first.
 - **Limits:** the model is used for 5 questions per user per minute and 8 in total, at most 2 at once; past that the template answers. Over 30 per user per minute is 429.
 - **Settings:** `LLM_API_KEY` (Groq; empty means templates only), `LLM_BASE_URL`, `LLM_MODEL` (default `openai/gpt-oss-20b`), `LLM_TIMEOUT_MS` (default 4000).
 
@@ -266,6 +266,8 @@ New riders are offline until their first location ping.
 - **If Redis loses its data**, riders reappear at their next ping. One who never pings again is marked offline 60 s later.
 - **A customer can see a rider who is delivering someone else first.** With two orders, both customers see the rider's position; the other delivery address is never sent.
 - **Tracking has not been load tested**, nor tried behind the host's proxy.
+- **Support is not a tool loop.** The model picks a lookup and the server runs it and writes the answer; the result is never sent back to the model. Why: a model that reads the result also writes the reply, and could then state a status, time or refund that is not true. It also halves the calls against a small free quota. The cost is that answers read like fixed sentences.
+- **Support answers one question at a time.** "When did I order and when will it arrive?" gets one of the two, since one lookup is run. Why: running every call the model returns would need rules for combining and ordering the answers, and the rest of the question can simply be asked again. A refund or cancel request with a delay question does get both.
 - **Support understands less than it sounds.** It answers from four lookups. A question the model or the word list misreads gets a true answer to a different question. The delay thresholds are our own rules of thumb.
 - **Support's model quota is shared.** A few busy users can use it up; answers then come from templates.
 - **Support asks slow other requests on a small CPU.** At 0.1 CPU on a laptop with a stand-in model and 20 rider pings/s, ping p95 was 6 ms alone, 481 ms with 1 ask/s and 217 ms with 5 asks/s (the first used the model for 8 of 29, the second for none). No request failed. One run each, 30 s each.

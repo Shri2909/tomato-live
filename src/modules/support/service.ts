@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { AppError } from '../../errors.ts';
 import type { Identity } from '../../plugins/auth.ts';
 import { OFFLINE_AFTER_MS, positionsOf } from '../locations/store.ts';
-import { estimate, ride, PICKUP_SECONDS, type Position } from '../tracking/eta.ts';
+import { estimate, ride, PICKUP_SECONDS, STALE_AFTER_MS, type Position } from '../tracking/eta.ts';
 import { orderWithStops } from '../tracking/repo.ts';
 import { classifyDelay } from './delay.ts';
 import {
@@ -43,11 +43,21 @@ async function positions(redis: Redis | undefined, riderIds: string[]): Promise<
   }
 }
 
-const silent = (position: Position | undefined, now: number) => !position || now - position.at > OFFLINE_AFTER_MS;
+type Rider = 'seen' | 'old' | 'silent' | 'unknown';
 
-function factsFrom(row: OrderFacts, riderSilent: boolean, now: number): Facts {
+/** What we know of the assigned rider's position. Unreadable positions are not the rider's silence. */
+function riderState(found: Map<string, Position> | null, riderId: string | null, now: number): Rider {
+  if (riderId === null) return 'seen';
+  if (found === null) return 'unknown';
+  const position = found.get(riderId);
+  if (!position || now - position.at > OFFLINE_AFTER_MS) return 'silent';
+  return now - position.at > STALE_AFTER_MS ? 'old' : 'seen';
+}
+
+function factsFrom(row: OrderFacts, rider: Rider, now: number): Facts {
   const ms = (date: Date | null) => date?.getTime() ?? null;
   const hasRider = row.rider_id !== null;
+  const open = row.status !== 'DELIVERED' && row.status !== 'CANCELLED';
   const delay = classifyDelay(
     {
       status: row.status,
@@ -80,7 +90,10 @@ function factsFrom(row: OrderFacts, riderSilent: boolean, now: number): Facts {
     status: row.status,
     paid: row.paid,
     hasRider,
-    riderSilent: hasRider && riderSilent && row.status !== 'DELIVERED' && row.status !== 'CANCELLED',
+    riderSilent: open && rider === 'silent',
+    positionUnknown: open && rider === 'unknown',
+    positionOld: open && rider === 'old',
+    offerPending: row.offer_pending,
     etaSeconds: null,
     delay,
     dispatchStopped: row.dispatch_stopped,
@@ -101,12 +114,14 @@ async function readOrder({ db, redis }: SupportDeps, orderId: string, customerId
     const found = await positions(redis, row.rider_id ? [row.rider_id] : []);
     const position = row.rider_id ? found?.get(row.rider_id) : undefined;
     const now = Date.now();
-    const facts = factsFrom(row, silent(position, now), now);
+    const facts = factsFrom(row, riderState(found, row.rider_id, now), now);
     const misleading =
       !row.paid ||
       facts.delay === 'RESTAURANT_SLOW' ||
-      (facts.dispatchStopped && !facts.hasRider) ||
+      // Nobody is coming yet, so any time would rest on finding one.
+      (!facts.hasRider && (facts.dispatchStopped || facts.delay === 'NO_RIDER_AVAILABLE' || facts.delay === 'OFFERS_TIMED_OUT')) ||
       facts.riderSilent ||
+      facts.positionUnknown ||
       own?.version !== row.version;
     if (own && !misleading) facts.etaSeconds = estimate(own, position ?? null, stops, now).eta_seconds;
     return facts;
@@ -149,31 +164,33 @@ export async function answer(
   // Which order is decided here, by code, and checked against the caller before the model hears anything.
   const named = orderId ?? question.match(UUID)?.[0];
   let target = named?.toLowerCase();
+  let several: OrderFacts[] = [];
   if (target !== undefined) {
     if (!WHOLE_UUID.test(target) || !(await findFacts(deps.db, target, owner))) throw notFound();
   } else if (!admin) {
     const open = await openFactsOf(deps.db, user.sub, LISTED + 1);
-    if (open.length > 1) {
-      const listed = await Promise.all(open.slice(0, LISTED).map((row) => readOrder(deps, row.id, owner)));
-      const choice = choiceByWords(question);
-      const text = renderChoose(listed, open.length > LISTED, choice, voice);
-      return about(text, null, [TOOLS.status, TOOLS.delay], 'template');
-    }
+    if (open.length > 1) several = open;
     target = open[0]?.id ?? (await latestOrderId(deps.db, user.sub));
   }
   if (target === undefined) return about(renderNoOrder(choiceByWords(question), voice), null, [], 'template');
 
   const picked = await choose(question);
   const choice = picked ?? choiceByWords(question);
-  // Read after the model has answered, so nothing that changed while it was thinking is reported.
-  const facts = await readOrder(deps, target, owner);
+  const source = picked ? 'llm' : 'template';
+  // Named for the lookups whose result is in the answer, and no others.
   const toolCalls = choice.tool === TOOLS.cannot ? [TOOLS.cannot, TOOLS.status] : [choice.tool];
-  return about(renderOrder(facts, choice, voice), facts, toolCalls, picked ? 'llm' : 'template');
+  // Read after the model has answered, so nothing that changed while it was thinking is reported.
+  if (several.length) {
+    const listed = await Promise.all(several.slice(0, LISTED).map((row) => readOrder(deps, row.id, owner)));
+    return about(renderChoose(listed, several.length > LISTED, choice, voice), null, toolCalls, source);
+  }
+  const facts = await readOrder(deps, target, owner);
+  return about(renderOrder(facts, choice, voice), facts, toolCalls, source);
 }
 
 const MAX_LISTED_DELAYS = 100;
 
-/** Open orders that are late or whose rider has gone quiet, oldest first. Rules only. */
+/** Open orders that are late or whose rider has gone quiet: paid ones first, then oldest. Rules only. */
 export async function delays({ db, redis }: SupportDeps) {
   const rows = await allOpenFacts(db);
   const found = await positions(redis, [...new Set(rows.flatMap((row) => row.rider_id ?? []))]);
@@ -181,8 +198,7 @@ export async function delays({ db, redis }: SupportDeps) {
   return rows
     .map((row) => {
       // With positions unreadable nobody is called silent: it would flag every rider.
-      const quiet = found !== null && row.rider_id !== null && silent(found.get(row.rider_id), now);
-      const facts = factsFrom(row, quiet, now);
+      const facts = factsFrom(row, riderState(found, row.rider_id, now), now);
       return {
         order_id: row.id,
         status: row.status,

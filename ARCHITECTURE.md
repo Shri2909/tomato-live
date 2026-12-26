@@ -161,7 +161,7 @@ question -> pick the order (code) -> owner check (SQL) -> model picks a tool -> 
                                                           fails or unavailable -> word list
 ```
 
-- One model call, `tool_choice: required`; the tool result is not sent back. The cost: answers read like templates. The gain: no model text can reach the caller, and one call instead of two against a small free quota.
+- One model call, `tool_choice: required`; the tool result is not sent back, and only the first usable call is run. The cost: answers read like templates. The gain: no model text can reach the caller, and one call instead of two against a small free quota.
 - `src/modules/support/`: `llm.ts` (call and guards), `repo.ts` (facts; ownership in the `WHERE`), `delay.ts` and `render.ts` (pure), `service.ts`, `routes.ts`.
 - Item names and cancel reasons are never read by this module, so text someone typed cannot be repeated or obeyed.
 - No database connection is held while waiting for the model.

@@ -9,7 +9,7 @@ const PREP_SECONDS = 600;
 /** Assumed ride to the restaurant while nobody is assigned, so an estimate is never "now". */
 export const PICKUP_SECONDS = 300;
 /** A rider pings every 5 s: three missed and the position is old. */
-const STALE_AFTER_MS = 15_000;
+export const STALE_AFTER_MS = 15_000;
 
 export interface TrackedOrder {
   id: string;
