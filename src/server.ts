@@ -37,6 +37,14 @@ const app = await buildApp({
   db: pool,
   redis,
   evalHooks: config.ENABLE_EVAL_HOOKS,
+  support: {
+    llm: {
+      apiKey: config.LLM_API_KEY,
+      baseUrl: config.LLM_BASE_URL,
+      model: config.LLM_MODEL,
+      timeoutMs: config.LLM_TIMEOUT_MS,
+    },
+  },
   dispatch: { radiusKm: config.DISPATCH_RADIUS_KM, maxAgeMinutes: config.DISPATCH_MAX_AGE_MINUTES },
   checks: { db: () => pool.query('SELECT 1'), redis: () => redis.ping() },
   close: async () => {

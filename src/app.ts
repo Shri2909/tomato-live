@@ -13,6 +13,8 @@ import { healthRoutes, type HealthChecks } from './modules/health/routes.ts';
 import { locationRoutes } from './modules/locations/routes.ts';
 import { orderRoutes } from './modules/orders/routes.ts';
 import { paymentRoutes } from './modules/payments/routes.ts';
+import type { LlmSettings } from './modules/support/llm.ts';
+import { supportRoutes } from './modules/support/routes.ts';
 import { publisher } from './modules/tracking/publish.ts';
 import { trackingRoutes } from './modules/tracking/routes.ts';
 import { registerAuth } from './plugins/auth.ts';
@@ -40,6 +42,8 @@ export interface AppDeps {
   requestTimeoutMs?: number;
   /** How long shutdown waits for open connections before cutting them. Keep below the exit limit. */
   shutdownGraceMs?: number;
+  /** Order support. Redis defaults to the one above; without "llm" every answer is a template. */
+  support?: { redis?: Redis; llm?: LlmSettings };
   /** Releases database and Redis connections after in-flight requests finish. */
   close?: () => Promise<void>;
 }
@@ -135,6 +139,7 @@ export async function buildApp(deps: AppDeps) {
       onOnline: dispatcher?.trigger,
     });
   }
+  await app.register(supportRoutes, { db: deps.db, redis: deps.redis, ...deps.support });
   if (deps.evalHooks) await app.register(evalRoutes, { db: deps.db });
 
   return app;

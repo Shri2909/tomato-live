@@ -7,7 +7,7 @@ const EARTH_RADIUS_M = 6_371_000;
 /** Time a restaurant takes from accepting an order. */
 const PREP_SECONDS = 600;
 /** Assumed ride to the restaurant while nobody is assigned, so an estimate is never "now". */
-const PICKUP_SECONDS = 300;
+export const PICKUP_SECONDS = 300;
 /** A rider pings every 5 s: three missed and the position is old. */
 const STALE_AFTER_MS = 15_000;
 
@@ -37,7 +37,7 @@ export interface Estimate {
 }
 
 /** Seconds to ride between two points, by the great circle. */
-function ride(a: Point, b: Point): number {
+export function ride(a: Point, b: Point): number {
   const rad = Math.PI / 180;
   const h =
     Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 +

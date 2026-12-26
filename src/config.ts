@@ -16,6 +16,15 @@ const schema = z.object({
   // How far from the restaurant a rider is looked for, and how long a READY order is offered.
   DISPATCH_RADIUS_KM: z.coerce.number().positive().max(100).default(5),
   DISPATCH_MAX_AGE_MINUTES: z.coerce.number().int().positive().default(15),
+  // The model that picks a support lookup. Optional: without a key, support answers from templates.
+  LLM_API_KEY: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => value || undefined),
+  LLM_BASE_URL: z.url().default('https://api.groq.com/openai/v1'),
+  LLM_MODEL: z.string().trim().min(1).default('openai/gpt-oss-20b'),
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(100).max(8000).default(4000),
   // Compared as text: z.coerce.boolean('false') would be true.
   ENABLE_EVAL_HOOKS: z
     .enum(['true', 'false'])

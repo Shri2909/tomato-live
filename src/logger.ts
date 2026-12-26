@@ -11,7 +11,7 @@ export function createLogger(level: string, destination?: DestinationStream): Lo
   return pino(
     {
       level,
-      redact: ['req.headers.authorization', 'req.headers["x-signature"]', 'password', '*.password'],
+      redact: ['req.headers.authorization', 'req.headers["x-signature"]', 'password', '*.password', 'apiKey', '*.apiKey'],
       serializers: {
         req: (req: { method: string; url: string; ip?: string }) => ({
           method: req.method,
