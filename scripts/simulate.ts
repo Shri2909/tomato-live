@@ -3,6 +3,7 @@
 //   BASE_URL=http://localhost:3000 WEBHOOK_SECRET=... npx tsx scripts/simulate.ts
 //     --orders 300 --seconds 120   orders, created evenly over this long (G2: --orders 200)
 //     --riders 100 --ignore 0.1    riders, and the share that never answers an offer
+//     --customers 50               customers who place them (1 tries the per-customer limit)
 //     --near -45,-120              where they all are
 //     --poll 1                     seconds between a rider's looks for offers
 //   DATABASE_URL also compares each rider's stored load with their offers; REDIS_URL counts commands.
@@ -21,6 +22,7 @@ const { values } = parseArgs({
     orders: { type: 'string', default: '300' },
     seconds: { type: 'string', default: '120' },
     riders: { type: 'string', default: '100' },
+    customers: { type: 'string', default: '50' },
     ignore: { type: 'string', default: '0.1' },
     poll: { type: 'string', default: '1' },
     near: { type: 'string', default: '-45,-120' },
@@ -36,6 +38,8 @@ const LEG_MS = 4_000;
 const violations: string[] = [];
 const errors = new Map<string, number>();
 const note = (what: string) => errors.set(what, (errors.get(what) ?? 0) + 1);
+/** Answers refused by the server's rate limits. There should be none. */
+let limited = 0;
 
 async function call(path: string, token?: string, body?: unknown, headers: Record<string, string> = {}) {
   const raw = typeof body === 'string' ? body : body === undefined ? undefined : JSON.stringify(body);
@@ -50,6 +54,7 @@ async function call(path: string, token?: string, body?: unknown, headers: Recor
       body: raw,
       signal: AbortSignal.timeout(20_000),
     });
+    if (response.status === 429) limited++;
     return { status: response.status, body: (await response.json()) as any };
   } catch (error) {
     note(`${path.split('/').slice(0, 3).join('/')} ${(error as Error).name}`);
@@ -70,7 +75,7 @@ async function insist(path: string, token?: string, body?: unknown, headers?: Re
 const actors = await insist('/api/eval/actors', undefined, {
   riders: riderCount,
   restaurants: 10,
-  customers: 50,
+  customers: Number(values.customers),
   near: { lat, lng },
 });
 if (actors.status !== 200) throw new Error(`eval/actors answered ${actors.status}: is ENABLE_EVAL_HOOKS true?`);
@@ -208,6 +213,7 @@ const at = (share: number) => (waits[Math.min(waits.length - 1, Math.floor(waits
 console.log(`\n${orders.size} orders, ${delivered()} delivered, ${riderCount} riders, ${took.toFixed(0)} s`);
 console.log(`READY until a rider saw the offer (they look every ${values.poll} s): p50 ${at(0.5)} s, p95 ${at(0.95)} s, worst ${at(1)} s`);
 console.log('not as hoped:', Object.fromEntries(errors));
+console.log(`answers with 429: ${limited}`);
 if (redis) {
   const stats = String(await redis.info('commandstats')).match(/^cmdstat_[^:]+:calls=\d+/gm) ?? [];
   const calls = stats.map((line) => Number(line.split('=')[1]));
