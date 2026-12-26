@@ -243,7 +243,7 @@ New riders are offline until their first location ping.
 | Orders and status changes: no duplicates, legal changes only | deployed |
 | Payments: signed webhook, no double effect, accept only after payment | deployed |
 | Rider locations: pings, nearest-rider search, offline after 60 s | built, tested and deployed |
-| Dispatch: offers, 30 s accept, capacity, retries | built, tested and deployed; slow under load on the free instance, see Known limits |
+| Dispatch: offers, 30 s accept, capacity, retries | built, tested and deployed; load measurements on live and local differ, see Known limits |
 | Live tracking: status, rider position and ETA over SSE | built and tested; deployed, checked on live with one order |
 | AI support | built and tested; deployed, checked on live with the real model on one order through its states |
 
@@ -253,7 +253,11 @@ New riders are offline until their first location ping.
 - **Misspelled fields are accepted.** The brief gives no order body, so unknown fields are ignored rather than refused. `"item"` for `"items"`, or `"Price"` for `"price"`, gives a 201 with the defaults, and `"address"` delivers to the restaurant. Check `total` and `delivery_location` in the answer.
 - **Positions are trusted.** A rider can report any place; there is no check against earlier positions.
 - **A rider who accepts and then disappears keeps the order** and the slot. It is not reassigned: the restaurant (before pickup) or an admin can cancel it.
-- **Dispatch is slow on the free host's size.** The live demo stays on Render's free instance (0.1 CPU), and under the brief's load an order can wait a minute or more for its first offer, where the brief asks for seconds. Measured with the simulator on a laptop, server held to each size, 300 orders in 2 minutes and 100 riders; time from `READY` until a rider saw the offer, one run each. All 300 were delivered in every run, with no order given to two riders and no rider over capacity.
+- **Dispatch under load: live and local results differ, and we do not know why.** The live demo is on Render's free instance (listed as 0.1 CPU). Held to 0.1 CPU on a laptop, under the brief's load an order can wait a minute or more for its first offer, where the brief asks for seconds. On live it took about 2 s at worst.
+
+  **Live**, one run on 26 Dec, 300 orders in 2 minutes and 100 riders: all 300 delivered in 161 s; from `READY` until a rider saw the offer p50 0.85 s, p95 1.51 s, worst 2.16 s; no failed requests. Measured from a laptop, so the times include the network. Double assignments and riders over capacity (none) were judged from the API's answers only; the database was not checked. One run, so it may not repeat.
+
+  **Local**, measured with the simulator on a laptop, server held to each size, 300 orders in 2 minutes and 100 riders; time from `READY` until a rider saw the offer, one run each. All 300 were delivered in every run, with no order given to two riders and no rider over capacity.
 
   | Server CPU | Riders check for offers every | p50 | p95 | worst |
   |---|---|---|---|---|
@@ -261,7 +265,9 @@ New riders are offline until their first location ping.
   | 0.1 | 5 s | 38.4 s | 48.3 s | 53.6 s |
   | 0.5 | 1 s | 0.54 s | 0.98 s | 1.12 s |
 
-  The limit is CPU: the server uses all of its share handling requests, and matching gets what is left. With a few orders at a time the wait is short.
+  A rerun at 0.1 CPU on 26 Dec (looking every 1 s) gave p50 58.9 s, p95 74.8 s, worst 76.4 s, with 19 calls retried and 5 pings failed on 503.
+
+  On the laptop the limit is CPU: the server uses all of its share handling requests, and matching gets what is left. With a few orders at a time the wait is short.
 - **Matching is one order at a time**, nearest rider first. There is no batching or surge handling.
 - **If Redis loses its data**, riders reappear at their next ping. One who never pings again is marked offline 60 s later.
 - **A customer can see a rider who is delivering someone else first.** With two orders, both customers see the rider's position; the other delivery address is never sent.
