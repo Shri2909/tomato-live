@@ -19,6 +19,7 @@ import { publisher } from './modules/tracking/publish.ts';
 import { trackingRoutes } from './modules/tracking/routes.ts';
 import { registerAuth } from './plugins/auth.ts';
 import { registerDocs } from './plugins/docs.ts';
+import { registerRateLimit } from './plugins/rate-limit.ts';
 
 export interface AppDeps {
   logger: FastifyBaseLogger;
@@ -36,6 +37,8 @@ export interface AppDeps {
   /** How often live streams are checked against the database, and sent a heartbeat. */
   trackMs?: number;
   heartbeatMs?: number;
+  /** Per-caller request limits. Off unless asked for, and needs Redis. */
+  rateLimit?: { clientIpHeader?: string };
   /** Exposes the unauthenticated test hooks. Off unless asked for. */
   evalHooks?: boolean;
   /** How long a caller has to send a whole request. Does not limit how long a response takes. */
@@ -114,6 +117,7 @@ export async function buildApp(deps: AppDeps) {
 
   await registerDocs(app);
   await registerAuth(app, deps.jwtSecret);
+  if (deps.redis && deps.rateLimit) registerRateLimit(app, deps.redis, deps.rateLimit);
   await app.register(healthRoutes, { checks: deps.checks });
   await app.register(authRoutes, { db: deps.db });
   const dispatcher = deps.redis

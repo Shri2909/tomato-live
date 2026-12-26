@@ -41,7 +41,7 @@ export const orderRoutes: FastifyPluginAsyncZod<{ db: pg.Pool; onFreed?: () => v
   app.post(
     '/api/orders',
     {
-      config: { access: ['customer'] },
+      config: { access: ['customer'], rateLimit: 'order' },
       schema: {
         summary: 'Place an order',
         description:

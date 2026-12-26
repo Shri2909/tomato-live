@@ -60,7 +60,7 @@ export const locationRoutes: FastifyPluginAsyncZod<{
   app.post(
     '/api/riders/:id/location',
     {
-      config: { access: ['rider'] },
+      config: { access: ['rider'], rateLimit: 'ping' },
       // Every rider calls this every 5 s: two log lines each would bury everything else.
       logLevel: 'warn',
       schema: {

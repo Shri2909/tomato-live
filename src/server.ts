@@ -37,6 +37,7 @@ const app = await buildApp({
   db: pool,
   redis,
   evalHooks: config.ENABLE_EVAL_HOOKS,
+  rateLimit: config.RATE_LIMIT_ENABLED ? { clientIpHeader: config.CLIENT_IP_HEADER } : undefined,
   support: {
     llm: {
       apiKey: config.LLM_API_KEY,

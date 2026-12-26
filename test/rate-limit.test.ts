@@ -3,8 +3,9 @@ import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainer
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createLogger } from '../src/logger.ts';
-import { createBucket } from '../src/plugins/rate-limit.ts';
+import { createBucket, LIMITS } from '../src/plugins/rate-limit.ts';
 import { createRedis, waitForRedis } from '../src/redis.ts';
+import { expectError, startApp, type TestApp } from './helpers/app.ts';
 
 const log = createLogger('silent');
 
@@ -105,5 +106,128 @@ describe('token bucket', () => {
     await sleep(350);
     expect(await take('k', slow)).toBeNull();
     expect(asked).toBe(2);
+  });
+});
+
+describe('limits on the routes', () => {
+  const HEADER = 'cf-connecting-ip';
+  let t: TestApp;
+
+  beforeAll(async () => {
+    t = await startApp(log, { redis, sweepMs: 3_600_000, rateLimit: { clientIpHeader: HEADER } });
+  }, 300_000);
+
+  afterAll(async () => {
+    await t?.stop();
+  });
+
+  /** Empties a bucket. The time is set ahead, so that nothing refills during the test. */
+  const drain = (key: string) => redis.hset(key, { tokens: 0, at: Date.now() + 60_000 });
+
+  // An empty body is refused by validation, so these count against the limit and write nothing.
+  const order = (customer: string, payload: object = {}, headers: Record<string, string> = {}) =>
+    t.app.inject({ method: 'POST', url: '/api/orders', headers: { ...t.bearer(customer, 'customer'), ...headers }, payload });
+  const ping = (rider: string) =>
+    t.app.inject({
+      method: 'POST',
+      url: `/api/riders/${rider}/location`,
+      headers: t.bearer(rider, 'rider'),
+      payload: { lat: 12.97, lng: 77.59 },
+    });
+  const login = (headers: Record<string, string> = {}) =>
+    t.app.inject({ method: 'POST', url: '/api/auth/login', headers, payload: {} });
+
+  const refused = (response: Awaited<ReturnType<typeof order>>, retryAfter: string, limit: number) => {
+    expectError(response, 429, 'RATE_LIMITED');
+    expect(response.headers).toMatchObject({
+      'retry-after': retryAfter,
+      'x-ratelimit-limit': String(limit),
+      'x-ratelimit-remaining': '0',
+    });
+  };
+
+  it('keeps the agreed numbers', () => {
+    expect(LIMITS).toEqual({
+      order: { burst: 600, perSecond: 10, by: 'user' },
+      ping: { burst: 60, perSecond: 5, by: 'user' },
+      login: { burst: 30, perSecond: 0.2, by: 'ip' },
+    });
+  });
+
+  it('limits these three routes and no other', () => {
+    // The webhook, eval hook, offers and accept are exempt by not being here.
+    expect([...t.app.limitedRoutes].sort()).toEqual([
+      'POST /api/auth/login',
+      'POST /api/orders',
+      'POST /api/riders/:id/location',
+    ]);
+  });
+
+  it('refuses an order past the limit, creates nothing, and leaves other customers alone', async () => {
+    const [mine, other] = [await t.actors(), await t.actors()];
+    const body = { restaurant_id: mine.restaurant, items: [{ name: 'Dosa', qty: 1, price: 100 }] };
+    const allowed = await order(mine.customer, body, { 'idempotency-key': 'first' });
+    expect([allowed.statusCode, allowed.headers['x-ratelimit-limit'], allowed.headers['x-ratelimit-remaining']]).toEqual(
+      [201, '600', '599'],
+    );
+
+    await drain(`rl:order:${mine.customer}`);
+    refused(await order(mine.customer, body, { 'idempotency-key': 'second' }), '1', 600);
+    expect(await t.count('orders WHERE customer_id = $1', [mine.customer])).toBe(1);
+    expect((await order(other.customer)).statusCode).toBe(400);
+  });
+
+  it('refuses a ping past the limit, and only that rider', async () => {
+    const [mine, other] = [await t.actors(), await t.actors()];
+    await drain(`rl:ping:${mine.rider}`);
+    refused(await ping(mine.rider), '1', 60);
+    expect((await ping(other.rider)).statusCode).toBe(200);
+  });
+
+  it('lets one customer place 300 orders at once, and one rider ping 60 times', async () => {
+    const { customer, rider } = await t.actors();
+    const orders = await Promise.all(Array.from({ length: 300 }, () => order(customer)));
+    const pings = await Promise.all(Array.from({ length: 60 }, () => ping(rider)));
+    expect(orders.filter((response) => response.statusCode !== 400)).toEqual([]);
+    expect(pings.filter((response) => response.statusCode !== 200)).toEqual([]);
+    // Counted, not skipped.
+    expect([...orders, ...pings].filter((response) => !response.headers['x-ratelimit-limit'])).toEqual([]);
+  });
+
+  it('allows 30 logins from an address and refuses the 31st, whatever else it claims', async () => {
+    const from = { [HEADER]: '203.0.113.7' };
+    for (let i = 0; i < 30; i++) expect((await login(from)).statusCode).toBe(400);
+    refused(await login({ ...from, 'x-forwarded-for': '198.51.100.1' }), '5', 30);
+    expect((await login({ [HEADER]: '203.0.113.8' })).statusCode).toBe(400);
+  });
+
+  it('counts an IPv6 /64 as one caller', async () => {
+    const left = async (address: string) => (await login({ [HEADER]: address })).headers['x-ratelimit-remaining'];
+    expect(await left('2001:db8:1:2::1')).toBe('29');
+    expect(await left('2001:0db8:0001:0002:ffff:ffff:ffff:ffff')).toBe('28');
+    expect(await left('2001:db8:1:3::1')).toBe('29');
+  });
+
+  it('does not limit logins when no trusted header says who is calling', async () => {
+    const claims: Record<string, string>[] = [{}, { 'x-forwarded-for': '198.51.100.1' }, { [HEADER]: 'not-an-address' }];
+    for (const headers of claims) {
+      const response = await login(headers);
+      expect([response.statusCode, response.headers['x-ratelimit-limit']]).toEqual([400, undefined]);
+    }
+  });
+
+  // Last: the limiter leaves Redis alone for a while afterwards.
+  it('still takes an order, quickly, while Redis is not answering', async () => {
+    const { customer, restaurant } = await t.actors();
+    await redis.call('CLIENT', 'PAUSE', '2000');
+    const started = Date.now();
+    const response = await order(
+      customer,
+      { restaurant_id: restaurant, items: [{ name: 'Dosa', qty: 1, price: 100 }] },
+      { 'idempotency-key': 'while-paused' },
+    );
+    expect(response.statusCode).toBe(201);
+    expect(Date.now() - started).toBeLessThan(800);
+    await sleep(2_100);
   });
 });

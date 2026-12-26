@@ -25,7 +25,7 @@ export const authRoutes: FastifyPluginAsyncZod<{ db: pg.Pool }> = async (app, { 
   app.post(
     '/api/auth/login',
     {
-      config: { access: 'public' },
+      config: { access: 'public', rateLimit: 'login' },
       schema: {
         summary: 'Exchange email and password for a token',
         body: loginBody,
