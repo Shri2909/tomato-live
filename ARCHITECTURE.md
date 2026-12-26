@@ -73,7 +73,7 @@ One check runs on every request. A route states `'public'` or a list of roles; a
 | `POST /api/riders/:id/offers/:offerId/accept` | that rider | built |
 | `GET /api/riders/:id/offers` | that rider, admin | built |
 | `GET /api/orders/:id/track` | the order's customer, admin | built |
-| `POST /api/support/ask` | customer (own order), admin | planned |
+| `POST /api/support/ask` | customer (own order), admin | built |
 | `GET /api/admin/*` | admin | planned |
 
 ## Orders
@@ -153,6 +153,19 @@ flowchart LR
 | Cost of a ping? | One `PUBLISH` inside the same MULTI, and no database read: a stream listens to its rider's channel |
 | Redis away? | The stream still opens from the database, without a position |
 | Shutdown? | Streams are ended; clients reconnect |
+
+## AI support
+
+```
+question -> pick the order (code) -> owner check (SQL) -> model picks a tool -> read facts -> render (code)
+                                                          fails or unavailable -> word list
+```
+
+- One model call, `tool_choice: required`; the tool result is not sent back. The cost: answers read like templates. The gain: no model text can reach the caller, and one call instead of two against a small free quota.
+- `src/modules/support/`: `llm.ts` (call and guards), `repo.ts` (facts; ownership in the `WHERE`), `delay.ts` and `render.ts` (pure), `service.ts`, `routes.ts`.
+- Item names and cancel reasons are never read by this module, so text someone typed cannot be repeated or obeyed.
+- No database connection is held while waiting for the model.
+- Guards on the model: 4 s timeout, no retry, 30 s pause after 3 failures, wait on 429 until `retry-after`, 5 min off on a refused key or model, 2 at once, 8 a minute.
 
 ## Trade-offs so far
 
