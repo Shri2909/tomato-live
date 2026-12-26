@@ -297,6 +297,8 @@ New riders are offline until their first location ping.
 
   A rerun at 0.1 CPU on 26 Dec (looking every 1 s) gave p50 58.9 s, p95 74.8 s, worst 76.4 s, with 19 calls retried and 5 pings failed on 503.
 
+  The 0.1 CPU numbers above are likely high because the laptop was on battery: later the same day, on charger and performance mode, the same cap gave p95 about 1.0 s. Not proven, since the power state of the earlier runs was not recorded, so the numbers are kept.
+
   On the laptop the limit is CPU: the server uses all of its share handling requests, and matching gets what is left. With a few orders at a time the wait is short.
 - **Matching is one order at a time**, nearest rider first. There is no batching or surge handling.
 - **If Redis loses its data**, riders reappear at their next ping. One who never pings again is marked offline 60 s later.
