@@ -245,7 +245,7 @@ New riders are offline until their first location ping.
 | Rider locations: pings, nearest-rider search, offline after 60 s | built, tested and deployed |
 | Dispatch: offers, 30 s accept, capacity, retries | built, tested and deployed; slow under load on the free instance, see Known limits |
 | Live tracking: status, rider position and ETA over SSE | built and tested; deployed, checked on live with one order |
-| AI support | built and tested with a stand-in model; not yet deployed, real model not tried |
+| AI support | built and tested; deployed, checked on live with the real model on one order through its states |
 
 ## Known limits
 - **A login flood can lock out real users.** Password checks are deliberately slow, and only 2 run at once with 20 waiting; beyond that login answers 429. There is no per-IP or per-account limit, because either could lock out legitimate users who share an address or a demo account. Other endpoints do not use this queue, but a flood still uses CPU they need.
@@ -291,3 +291,4 @@ New riders are offline until their first location ping.
 | 25 Dec | Claude Code: hostile test of rider locations, a stuck-rider check, then dispatch (tests, code, simulator, docs) | Asked for both checks; put the minor findings in the backlog; had the stuck rider fixed and a rider with no database row skipped by dispatch |
 | 25 Dec | Claude Code: live tracking and ETA (plan, two audits of the plan, tests, code, guards removed one at a time, docs) | Had the plan audited twice before approving it: that found merged status messages, a lost final message and a zero ETA before any code; approved showing an estimate before a rider is assigned |
 | 26 Dec | Claude Code: AI support (plan, a check of its sources and loopholes, tests, code, guards removed one at a time, docs) | Set the goal (never untrue, no one else's data, answers with the model down); had the plan's sources and loopholes checked before approving it; approved server-written answers |
+| 26 Dec | Claude Code: audit of AI support with a second agent that had not written it, fixes, real-model and live checks | Told it not to trust its own report and picked what to fix; added the model key myself; the real model showed a refund request being dropped, which it had said was covered |
