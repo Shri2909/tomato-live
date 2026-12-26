@@ -1,21 +1,86 @@
 # Architecture
 
-One deployable Node service: API, dispatch worker and sweeper in one process. Built so far: the foundation, login with roles, orders with their status changes, the payment webhook, rider locations, dispatch, live tracking, AI support and rate limiting.
+One Node service: API, dispatch worker, SSE streams and timers run in the same process. Code is in `src/modules/<name>/`, one folder per part.
 
-## Diagram
+Built so far: auth with roles, orders, payments, rider locations, dispatch, live tracking, AI support and rate limiting.
+
+**Contents:** [Diagrams](#diagrams) · [Life of an order](#life-of-an-order) · [Data model](#data-model) · [Three questions](#three-questions) · [How each part works](#how-each-part-works) · [Trade-offs](#trade-offs) · [Failure modes](#failure-modes) · [Security](#security) · [Measurements](#measurements) · [What I would do next](#what-i-would-do-next)
+
+## Diagrams
 
 ```mermaid
 flowchart LR
-  Client -->|HTTP, SSE| API
-  API --> Postgres
-  API --> Redis
-  Redis --> Worker[Dispatch worker]
-  Worker --> Postgres
+  C[Customer, restaurant, rider, admin] -->|HTTP| API
+  subgraph Service[One Node process]
+    API
+    W[Dispatch worker]
+    S[SSE streams]
+  end
+  API --> PG[(Postgres: orders, offers, users)]
+  API --> R[(Redis: positions, queue, pub/sub, rate limits)]
+  R -->|queue job| W
+  W --> PG
+  W --> R
+  R -->|pub/sub| S
+  PG -->|refresh every 10 s| S
+  S -->|events| C
+  API -->|support questions only| LLM[LLM provider]
 ```
+
+Order states, and who may move an order:
+
+```mermaid
+stateDiagram-v2
+  [*] --> PLACED: customer
+  PLACED --> ACCEPTED: restaurant, only if paid
+  ACCEPTED --> READY: restaurant
+  READY --> PICKED_UP: assigned rider
+  PICKED_UP --> DELIVERED: assigned rider
+  PLACED --> CANCELLED: customer, restaurant, admin
+  ACCEPTED --> CANCELLED: restaurant, admin
+  READY --> CANCELLED: restaurant, admin
+  PICKED_UP --> CANCELLED: admin
+  DELIVERED --> [*]
+  CANCELLED --> [*]
+```
+
+Payment and rider assignment are separate fields (`payment_status`, `rider_id`), not states.
+
+## Life of an order
+
+"Lock order" means `SELECT ... FOR NO KEY UPDATE` on that order's row, held until commit. Locks are always taken in this sequence: order, rider, offer.
+
+```mermaid
+sequenceDiagram
+  participant C as Customer
+  participant M as Restaurant
+  participant P as Payment provider
+  participant A as API
+  participant W as Worker
+  participant DB as Postgres
+  participant D as Rider
+  C->>A: POST /api/orders with Idempotency-Key
+  Note over A,DB: Transaction: advisory lock on customer and key,<br/>insert order, event and stored answer
+  A-->>C: 201
+  P->>A: signed webhook
+  Note over A,DB: Transaction: lock order, check amount,<br/>insert payment event (unique id), mark PAID
+  M->>A: ACCEPTED, later READY
+  Note over A,DB: Transaction each: lock order, check transition,<br/>update status, insert event
+  A->>W: after commit: queue "look again"
+  Note over W,DB: offer_order(), one transaction:<br/>lock order (SKIP LOCKED), take a rider slot (load + 1),<br/>insert PENDING offer that expires in 30 s
+  D->>A: GET offers, then POST accept
+  Note over A,DB: Transaction: lock order, read offer again,<br/>accept only if not expired, set rider_id
+  D->>A: PICKED_UP
+  Note over A,DB: Transaction: lock order, check, update
+  D->>A: DELIVERED
+  Note over A,DB: Transaction: lock order, update, lock rider,<br/>complete offer, load - 1
+```
+
+After a commit that changes the order, its SSE streams get a message.
 
 ## Data model
 
-Postgres holds everything that must survive; Redis is treated as disposable. Defined in `migrations/001_init.sql`, which already has the tables for dispatch and payments.
+Postgres holds everything that must survive. Redis can be emptied without losing an order. Schema: `migrations/001_init.sql`; `002_offer_order.sql` adds the function that makes an offer.
 
 ```mermaid
 erDiagram
@@ -32,168 +97,258 @@ erDiagram
   orders ||--o{ payment_events : "paid by"
 ```
 
-| Table | Key columns |
+| Table | Key columns | Constraints |
+|---|---|---|
+| `users` | `id`, `role`, `email`, `password_hash` | role is one of four; email unique. Test actors have no email or password |
+| `restaurants` | `id` (a user), `lat`, `lng` | coordinates within Redis GEO limits |
+| `riders` | `id` (a user), `capacity`, `load`, `is_online`, `offline_since` | capacity 1 to 20; `0 <= load <= capacity` |
+| `orders` | `id`, `customer_id`, `restaurant_id`, `rider_id`, `status`, `payment_status`, `total`, `items`, `delivery_lat`, `delivery_lng`, `version`, one time per step, `cancel_reason` | valid status; total > 0; `paid_before_accept`; `rider_from_pickup` (no pickup without a rider) |
+| `offers` | `id`, `order_id`, `rider_id`, `status`, `expires_at`, `responded_at` | valid status; one PENDING and one ACCEPTED per order |
+| `idempotency_keys` | `customer_id`, `idem_key`, `request_hash`, `order_id`, `response` | primary key (customer, key); key 1 to 200 characters |
+| `order_events` | `order_id`, `type`, `from_status`, `to_status`, `actor_id`, `meta`, `at` | history of each order |
+| `payment_events` | `event_id`, `order_id`, `amount` | primary key `event_id`: one effect per event |
+
+`load` counts accepted orders plus pending offers, so an unanswered offer already holds a slot.
+
+Indexes beyond primary keys:
+
+| Index | On | Why |
+|---|---|---|
+| `users_email_key` (unique) | `email` | login |
+| `offers_one_pending` (unique, partial) | `order_id` where PENDING | never two live offers for an order |
+| `offers_one_accepted` (unique, partial) | `order_id` where ACCEPTED | never two riders for an order |
+| `offers_rider_pending` (partial) | `rider_id` where PENDING | the rider's offer list, polled often |
+| `offers_due` (partial) | `expires_at` where PENDING | the 1 s timer finds lapsed offers |
+| `offers_history` | `order_id, rider_id, created_at` | who was already offered this order |
+| `orders_waiting` (partial) | `ready_at` where READY and no rider | orders to dispatch, oldest first |
+| `orders_rider_open` (partial) | `rider_id` where READY or PICKED_UP | a rider's other stops, for the ETA |
+| `orders_customer` | `customer_id, created_at DESC` | support finds the customer's orders |
+| `orders_restaurant` | `restaurant_id` | **no current query uses it**; it could be dropped |
+| `order_events_by_order` | `order_id, id` | has dispatch stopped for this order |
+
+## Three questions
+
+### How is double assignment prevented?
+
+1. Every change to an order's offers or rider locks the order row first, so changes take turns.
+2. The offer is made inside one database function, `offer_order`. It takes the slot with `UPDATE riders SET load = load + 1 WHERE id = ... AND load < capacity`, so two orders cannot both get the last slot.
+3. Accept sets the rider only `WHERE status = 'READY' AND rider_id IS NULL`.
+4. If the code were wrong, the database still refuses: two unique partial indexes on `offers` and the check on `load`.
+
+Proof: `test/dispatch-races.test.ts`. 20 accepts of one offer at once gave 20 answers of 200, one accepted offer and load 1. The simulator runs found no double assignment. The live load run judged this from API answers only, without querying the database.
+
+### What happens when a rider accepts after the timeout?
+
+The answer is 409 `OFFER_EXPIRED` and nothing changes. Accept locks the order, reads the offer again, and marks it accepted only `WHERE status = 'PENDING' AND expires_at > clock_timestamp()`, using the database clock. So it is refused even if the 1 s timer has not run yet.
+
+The timer marks the offer EXPIRED and frees the slot, and the order goes to the next rider not yet offered it. When all have been, the one offered longest ago gets it again after a 30 s rest.
+
+Measured: an accept 31.5 s after the offer got 409; with only one rider, the same rider got a new offer about 30 s later.
+
+### How do location writes scale?
+
+A ping writes to Redis only, overwriting the rider's last position. Postgres is written only when a rider comes online or goes offline.
+
+One repeat ping, counted with `MONITOR`:
+
+| Step | Commands |
 |---|---|
-| `users` | `id`, `role`, `email`, `password_hash` (empty for test actors) |
-| `restaurants` | `id` (a user), `lat`, `lng` |
-| `riders` | `id` (a user), `capacity`, `load`, `is_online`, `offline_since` |
-| `orders` | `id`, `customer_id`, `restaurant_id`, `rider_id`, `status`, `payment_status`, `total`, `items`, `delivery_lat`, `delivery_lng`, `version`, a time per step, `cancel_reason` |
-| `offers` | `id`, `order_id`, `rider_id`, `status`, `expires_at`, `responded_at` |
-| `idempotency_keys` | (`customer_id`, `idem_key`), `request_hash`, `order_id`, `response` |
-| `order_events` | `order_id`, `type`, `from_status`, `to_status`, `actor_id`, `meta`, `at` |
-| `payment_events` | `event_id`, `order_id`, `amount` |
+| Rate limit: one Lua script | 1 sent (`EVALSHA`), 4 run inside it (`TIME`, `HMGET`, `HSET`, `PEXPIRE`) |
+| Save the position | 6: `MULTI`, `GEOADD`, `ZADD`, `SISMEMBER`, `PUBLISH`, `EXEC` |
 
-Rules the database itself enforces:
+So 7 commands sent in 2 round trips, 11 run by Redis. Postgres statements caused by the ping: none.
 
-| Rule | How |
+100 riders pinging every 5 s are 20 pings a second. 10,000 riders are 2,000, which I ran on a laptop (26 Dec, one app process, no CPU limit, local Redis and Postgres, riders already online and all at one point):
+
+| 2,000 pings a second for 60 s | Result |
 |---|---|
-| Nothing is accepted before it is paid | check on `orders` |
-| No pickup or delivery without a rider | check on `orders` |
-| A rider's load stays between 0 and capacity (1 to 20) | checks on `riders` |
-| At most one pending and one accepted offer per order | partial unique indexes on `offers` |
-| One stored answer per customer and key | primary key of `idempotency_keys` |
-| One effect per payment event | primary key of `payment_events` |
+| Answered 200 | 120,000 of 120,000 |
+| Latency | p50 1.6 ms, p95 2.3 ms, p99 4.2 ms |
+| Redis commands | 21,999 a second |
+| App CPU | 0.34 of a core, more than the free instance's 0.1 |
 
-The database does not stop an offer on a finished order: whatever creates offers must lock the order row and check its status first.
+On the live free instance (25 Dec, network included, before rate limiting and `PUBLISH` were added): 20 pings/s for 60 s, 1,200 of 1,200 ok, p50 238 ms, p95 1,047 ms; 60 pings/s for 30 s, 1,800 of 1,800 ok, p50 148 ms, p95 484 ms.
+
+Past one server: the API keeps no rider state, so copies can be added (two copies were run locally, not load tested). Every copy would run its own offline sweep, which should become one job. There is one geo index for everyone; a second Redis would need keys split by city, and riders have no city today.
+
+## How each part works
+
+### Orders
+
+One table in `orders/transitions.ts` says which role may move an order from which status, and only `changeStatus` writes the status. Sending the current status again is 409 `ILLEGAL_TRANSITION`. Delivering or cancelling frees the rider's slot. A cancelled paid order is not refunded (payments are a mock).
+
+The brief gives no order body, so only `restaurant_id` (or `restaurantId`) is required.
+
+| Field | Default | Accepted |
+|---|---|---|
+| `items` | one item with the defaults below | 1 to 100 items |
+| `items[].name` | `"Item"` | 1 to 100 characters |
+| `items[].price` | `100` | whole number, 1 to 10,000,000 |
+| `items[].qty` or `quantity` | `1` | whole number, 1 to 1,000 |
+| `delivery_location`, `dropoff`, `location`, `deliveryLocation`, `delivery`, `customer_location`, or `lat`/`lng` in the body | the restaurant | `lat`/`latitude` and `lng`/`longitude`/`lon` |
+| `total` | sum of price × quantity | used only when `items` is left out |
+
+If two delivery fields disagree, the first in that order that is not `{}` wins. Unknown fields are ignored, so a misspelled one gives a 201 with defaults.
+
+**Repeats.** `Idempotency-Key` is required and belongs to one customer. The same key and body returns the stored first 201. A different body is 422. While the first is still running it is 409. A refused request can be retried as new. After a 503, resend with the same key: you get the order already made, or it is made now.
+
+### Payments
+
+`X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`. The signature is checked over the raw bytes, in constant time, before anything is parsed. `t` may differ from the server clock by 300 s.
+
+Then one transaction: lock the order, check the amount equals the total, record the event id, mark the order paid. A payment does not move the status; the restaurant still accepts. A refused event is not recorded, so a corrected one works under the same id. To pay an order on a running server: `node scripts/pay.ts <url> <order-id>` with `WEBHOOK_SECRET` set.
+
+### Rider locations
+
+Redis holds `riders:geo` (position), `riders:seen` (time of last ping) and `riders:online` (riders Postgres has been told about). A rider joins `riders:online` only after the database write succeeds, so a failed write is retried at the next ping. Every 2 s a sweep marks riders silent for 60 s offline. Dispatch does not depend on it: a search drops anyone silent for 60 s by itself. Latitude is limited to ±85.05112878, the Redis GEO limit.
+
+### Dispatch
+
+The BullMQ queue has one kind of job, "look at the waiting orders", so losing Redis loses no work. It is queued after READY, delivery, cancel or a rider coming online, and by a timer every 2 s if orders are waiting. A pass takes orders oldest first and offers each to the nearest rider within 5 km who has a free slot. An order READY for more than 15 minutes is no longer offered.
+
+### Live tracking
+
+SSE, because data only flows from server to client: it is a plain GET, so auth and errors work as on other routes and `curl -N` can test it. `EventSource` cannot set a header, so this route also takes `?token=`.
+
+Each message is unnamed, with `id` set to the order version and `data` holding `type` (`snapshot`, `status`, `location`, `eta`), `order_id`, `status`, `payment_status`, `rider_id`, `rider_location`, `eta_seconds`, `eta_basis`, `stale`, `version`. A comment is sent every 15 s. The stream closes after `DELIVERED` or `CANCELLED`. A reconnect gets the current state, not the missed messages. At most 5 streams per order per caller and 1,000 in all.
+
+The server subscribes before it reads the order, so a change in between is not lost. Older versions are dropped. A refresh every 10 s (two queries for all streams) repairs lost pub/sub messages.
+
+The ETA is rough: straight lines at 20 km/h, 10 minutes of preparation, and 5 minutes to reach the restaurant while nobody is assigned. It is `null` when the rider has been silent for 60 s or the search has stopped, and `stale` is true after 15 s without a position.
+
+### AI support
+
+```
+question -> pick the order (code) -> owner check (SQL) -> model picks a tool -> read facts -> server writes the answer
+                                                          unavailable -> word list
+```
+
+The model gets the question and four tools: `get_order_status`, `get_order_timeline`, `classify_delay`, `cannot_help`. Only the tool name (and a topic) is kept. The model never sees the order and its text never reaches the caller, so it cannot invent a status. Item names and cancel reasons are not read, so typed text cannot be repeated.
+
+Without `order_id` the caller's open order from the last 24 hours is used; with several, the newest three are answered. Questions can be English, Hindi or Hinglish. Delay reasons are fixed rules over order times: `PAYMENT_PENDING`, `RESTAURANT_SLOW`, `OFFERS_TIMED_OUT`, `NO_RIDER_AVAILABLE`, `RIDER_EN_ROUTE_DELAY`, else `ON_TIME`. `GET /api/admin/delays` lists late orders.
+
+Model limits: 4 s timeout, no retry, 30 s pause after 3 provider failures, wait on 429, 5 minutes off on a refused key, 2 calls at once and 8 a minute in all, 5 model-backed questions per user per minute. Above 30 questions a minute a user gets 429.
+
+### Rate limits
+
+| Route | Per | Burst | Refill |
+|---|---|---|---|
+| `POST /api/orders` | customer | 600 | 10 a second |
+| `POST /api/riders/:id/location` | rider | 60 | 5 a second |
+| `POST /api/auth/login` | IP (IPv6: its /64) | 30 | 1 every 5 s |
+
+A token bucket in one Lua script, so parallel requests cannot take the same token. Over the limit: 429 with `Retry-After`. If Redis does not answer in 100 ms the request is allowed. The order limit is high on purpose: the load test may send all 300 orders from one customer. The login limit is on only when `CLIENT_IP_HEADER` names the header your proxy sets.
 
 ## Who may call what
 
-One check runs on every request. A route states `'public'` or a list of roles; a route that states nothing is refused to everyone. The role check is only the first half: a route that takes an id must also check that the object belongs to the caller.
+One check runs on every request. A route states `'public'` or a list of roles; a route that states nothing is refused. Routes with an id also check that the object belongs to the caller.
 
-| Route | Who | Status |
+| Route | Who |
+|---|---|
+| `GET /health`, `/health/ready`, `/docs` | public |
+| `POST /api/auth/login` | public |
+| `POST /api/eval/actors` | public, only when `ENABLE_EVAL_HOOKS=true` |
+| `POST /api/payments/webhook` | public, verified by signature |
+| `POST /api/orders` | customer |
+| `GET /api/orders/:id` | its customer, restaurant, assigned or offered rider; admin |
+| `POST /api/orders/:id/status` | restaurant, assigned rider, customer (own order), admin (cancel) |
+| `GET /api/orders/:id/track` | the order's customer, admin |
+| `POST /api/riders/:id/location` | that rider |
+| `GET /api/riders/:id/offers` | that rider, admin |
+| `POST /api/riders/:id/offers/:offerId/accept` | that rider |
+| `POST /api/support/ask` | customer (own order), admin |
+| `GET /api/admin/delays` | admin |
+
+## Trade-offs
+
+| Decision | Picked | Rejected | Why | Cost |
+|---|---|---|---|---|
+| Where the rules are enforced | row locks, unique indexes, checks in Postgres | a lock in Redis or in memory | holds with two servers and after a crash | every offer is a database write |
+| What the queue carries | "look again" | one job per order, a delayed job per offer | nothing to rebuild if Redis loses data | every pass reads all waiting orders |
+| Offer timeout | stored expiry plus a 1 s timer | a timer per offer in memory | survives restarts | slot freed up to about 1 s late |
+| Positions | latest only, in Redis | every ping in Postgres | pings stay off the database | no route history |
+| Live updates | SSE | WebSocket | one direction only | a browser needs `?token=` |
+| Messages between parts | Redis pub/sub plus a refresh | a durable stream with replay | simple; a loss is repaired in 10 s | missed messages are not replayed |
+| Support | model picks a lookup, server writes | model writes the answer from tool results | cannot invent facts; one call, not two | answers read like templates, one lookup per question |
+| Payment webhook | applied inside the request | queued | one small write, result visible at once | a burst waits on the database pool |
+| Repeated payment event | 200, no effect | an error | providers resend when they miss an answer | a replay within 300 s is not flagged |
+| Idempotency | hash of the whole body, stored answer | comparing parsed fields; waiting for the first | "different body" means what it says; no connection held while waiting | respelling a field gets 422; the replay can show an old status |
+| Accepted order | never reassigned | reassign when the rider goes silent | the food may already be with them | a vanished rider's order needs a person |
+| Rate limiter when Redis is down | allow | refuse | a limiter must not fail an order or ping | no limit during the outage |
+| Login tokens | JWT HS256, 7 days | sessions, refresh tokens | riders ping often, no lookup per request | no revocation |
+| Migrations | own runner at startup | a migration tool, a release job | few files; the free plan has no one-off jobs | no down migrations |
+
+## Failure modes
+
+Tested on 26 Dec on a laptop by stopping containers, killing the server, and using a stand-in model. Outages lasted seconds. None of this was tried on the live host.
+
+| Failure | What the user sees | Recovery |
 |---|---|---|
-| `GET /health`, `/health/ready`, `/docs` | public | built |
-| `POST /api/auth/login` | public | built |
-| `POST /api/eval/actors` | public, only when the flag is on | built |
-| `POST /api/payments/webhook` | public, verified by signature | built |
-| `POST /api/orders` | customer | built |
-| `GET /api/orders/:id` | its customer, restaurant, assigned or offered rider; admin | built |
-| `POST /api/orders/:id/status` | restaurant, rider, customer (own order), admin (cancel) | built |
-| `POST /api/riders/:id/location` | that rider | built |
-| `POST /api/riders/:id/offers/:offerId/accept` | that rider | built |
-| `GET /api/riders/:id/offers` | that rider, admin | built |
-| `GET /api/orders/:id/track` | the order's customer, admin | built |
-| `POST /api/support/ask` | customer (own order), admin | built |
-| `GET /api/admin/delays` | admin | built |
+| Redis down | Orders, payment, status changes and accepting an existing offer work. Pings get 503. No new offers. Support answers. Open streams stay and get changes from the 10 s refresh; new streams have no position. `/health/ready` 503 | Pings work about 2 s after Redis returns; waiting orders are offered |
+| Redis data wiped | Nothing fails; positions are missing until each rider's next ping | Next ping; offers continue |
+| Postgres down | 503 on order, webhook, offers, support and new streams. `/health` 200, `/health/ready` 503. Pings from riders already online get 200. Open streams stay open | Ready again about 0.5 s after Postgres; the same create with the same key works |
+| Server killed (the worker is in the same process) | Requests fail until restart; streams drop | A pending offer is still there and can be accepted; a READY order is offered after restart |
+| Restart in the middle of an order | With `SIGTERM`, streams are closed and clients reconnect | Order, rider and offer are in Postgres; pickup and delivery worked after restart |
+| Offer lapses while the server is down | Accept gets 409 `OFFER_EXPIRED` | Offered again after the 30 s rest |
+| Model unreachable, 500, 429 or slow | 200 with `source: "template"`; a slow model adds 4 s | Paused after 3 failures or a 429, then tried again |
+| Late webhook (signed over 300 s ago) | 401 `INVALID_SIGNATURE` | Provider signs again with a current time |
+| Repeated webhook | 200 `duplicate: true`; 20 copies at once gave 20 × 200, 19 of them duplicate | Nothing to do |
+| Payment for a cancelled order | 409 `ORDER_CANCELLED` | Not stored, only logged; no refund |
 
-## Orders
+**Not tested:** outages longer than a minute; an outage or redeploy on the live host; a real provider quota running out; a worker that hangs without crashing; a network split between two servers.
 
-One table in code (`orders/transitions.ts`) says which role may move an order from which status; only `changeStatus` writes the status. Each change locks the order row, checks, updates only if the status is still the expected one, and records an event, all in one transaction. Locks are always taken in the order order → rider → offer.
+## Security
 
-Creating an order: return the stored answer if the key is known; otherwise take a transaction-level advisory lock on (customer, key), look again, and write the order, its event and the answer together. The table's primary key backs this up.
+- **Auth:** JWT (HS256 only, 7 days, `exp` required). Passwords are Argon2id. Routes are closed unless they declare who may call them. Ownership is checked per object.
+- **Signature:** HMAC-SHA256 over the raw body, constant-time compare, 300 s window, event id stored once.
+- **Rate limits:** order creation, pings, login (table above). Only 2 password checks run at once, 20 wait.
+- **Secrets:** environment variables only. Settings errors name the variable, never the value. Logs redact `Authorization`, `X-Signature`, passwords, API keys and the stream's `?token=`. A search of the git history for secret and token patterns found only dummy test secrets.
+- **Input:** validated on every route, bodies capped at 64 KiB, SQL is parameterised.
 
-## Payments
+**Known gaps**
 
-The webhook's plugin takes every body as raw bytes, so the signature is checked over exactly what was sent; nothing is parsed until it passes. Then one transaction locks the order, checks the amount, looks up the event id, records it, marks the order paid and writes an order event. The order lock makes events for one order (and a cancel of it) take turns. Two orders hold different locks, so the primary key of `payment_events` settles who gets a shared event id.
-
-## Rider locations
-
-Redis holds `riders:geo` (latest position), `riders:seen` (time of the last ping) and `riders:online` (riders the database has been told about). A ping writes the first two in one MULTI. Only a rider not yet in `riders:online` costs a database write, and they join that set after the write succeeds, so a failed write is tried again at the next ping.
-
-Every 2 s the sweep finds riders silent for 60 s, marks them offline in Postgres, then removes them from Redis in one script that spares anyone who has pinged meanwhile. The database goes first so that a failed write leaves them listed for the next sweep. Eligibility for an order never depends on the sweep: a search drops anyone older than 60 s by itself.
-
-**How location writes scale.** A ping is 5 Redis commands (`MULTI`, `GEOADD`, `ZADD`, `SISMEMBER`, `EXEC`) and no Postgres write while the rider stays online. 100 riders pinging every 5 s are 20 pings a second.
-
-| Measured, 25 Dec | Result |
+| Gap | Effect |
 |---|---|
-| Live free instance, 100 riders, 20 pings/s for 60 s | 1,200 of 1,200 answered 200; p50 238 ms, p95 1,047 ms |
-| Live free instance, 100 riders, 60 pings/s for 30 s | 1,800 of 1,800 answered 200; p50 148 ms, p95 484 ms |
-| Laptop, server held to 0.1 CPU and 512 MB, 120 pings/s for 10 s | 1,200 of 1,200 answered 200; p95 1.3 s |
+| The demo admin password is public | anyone can sign in on the live demo, read any order and cancel it |
+| The test hook is on for the live demo | anyone can create actors, up to 1,100 per call, with no limit on calls; test riders can receive real offers |
+| No token revocation | a leaked token works for up to 7 days |
+| Customer sets item prices | there is no menu, so a customer can choose the total |
+| Rider positions are trusted | a rider can report any place |
+| Only three routes are rate limited | reads, status changes, streams and the test hook are not |
+| Login limit is per IP only | a guesser with many addresses is slowed only by the password-check cap |
+| A login flood can delay real logins | at 0.1 CPU, 0 of 12 correct logins succeeded under 40 wrong-password loops (25 Dec, before the IP limit) |
+| `?token=` is in the URL | a proxy in front of us may log it |
+| A deleted user's token still passes | placing an order with it gets 500 |
 
-The live times include the network from the machine that sent them. None of this shows the limit of the design, only that the brief's load fits.
+**Other limits**
 
-At 10,000 riders (arithmetic, not measured): 2,000 pings and 10,000 Redis commands a second.
+- A rider who accepts and then disappears keeps the order; the restaurant (before pickup) or admin can cancel.
+- A browser's `EventSource` gives up for good on a 503, for example while the database is away.
+- No list of orders, so a rider app that restarts cannot find its accepted order.
+- An order past the 15 minute limit is never offered again, and the payment is kept.
+- With two orders, both customers see the rider's position; the other address is not sent.
+- Items as plain strings, decimal prices and positions sent as text are refused with 400.
+- Idempotency keys never expire.
 
-- **API:** it keeps no rider state, so more copies can take pings. Running several copies has not been load tested.
-- **Sweep:** every copy runs its own, every 2 s, reading all online riders each time, and each takes at most 500 silent riders per sweep. With many copies it should become one job.
-- **Redis:** there is one geo index for everyone. A second Redis would need keys split by city, and riders would need a city; neither exists today.
+## Measurements
 
-## Dispatch
+The location ping numbers are under [Three questions](#how-do-location-writes-scale). Each row is one run.
 
-Postgres holds every order, offer and deadline. The BullMQ queue carries one kind of job, "look at the waiting orders", so losing Redis loses nothing.
-
-```mermaid
-flowchart LR
-  R[READY, delivery, cancel, rider online] -- after commit --> Q[queue: one pass running, one waiting]
-  T[1 s timer: expire offers, find waiting orders] --> Q
-  Q --> W[worker: oldest order first]
-  W --> G[Redis GEO: riders near the restaurant]
-  W --> P[(Postgres: lock order, take a slot, insert offer)]
-```
-
-| Question | What stops it |
-|---|---|
-| Two riders for one order? | Every change to an order's offers first locks the order row. Partial unique indexes allow one pending and one accepted offer per order |
-| A rider over capacity? | The slot is taken by `load = load + 1 WHERE load < capacity` when the offer is made, and a check constraint backs it |
-| Accept after 30 s? | The offer stores its expiry; accept compares it with the database clock after getting the lock |
-| A slot freed twice? | Only a call that changes an offer from pending (or accepted) frees it |
-
-Locks are taken in the order order → rider → offer. The pass skips an order someone else has locked instead of waiting for it.
-
-## Live tracking
-
-SSE, not WebSocket: data only flows from server to customer. It is an ordinary HTTP GET, so auth, the ownership check and the error format work unchanged, `curl -N` can test it, and a browser reconnects by itself.
-
-```mermaid
-flowchart LR
-  C[status, accept, payment] -- after commit: the change itself --> O[Redis channel order:id]
-  P[rider ping, same round trip] --> R[Redis channel rider:id]
-  O --> H[hub: one queue per stream]
-  R --> H
-  T[every 10 s: 2 queries for all streams] --> H
-  H --> S[SSE stream]
-```
-
-| Question | Answer |
-|---|---|
-| A change between subscribing and reading? | Subscribe first; messages wait in the stream's queue until the snapshot is sent |
-| Two changes close together? | The message carries the change itself, so nothing is re-read and none are merged |
-| Out of order? | A version not above the last sent is dropped; so is a position older than the last |
-| A lost message (Redis pub/sub does not keep them)? | The 10 s refresh reads the database and sends what changed |
-| Cost of a ping? | One `PUBLISH` inside the same MULTI, and no database read: a stream listens to its rider's channel |
-| Redis away? | The stream still opens from the database, without a position |
-| Shutdown? | Streams are ended; clients reconnect |
-
-## AI support
-
-```
-question -> pick the order (code) -> owner check (SQL) -> model picks a tool -> read facts -> render (code)
-                                                          fails or unavailable -> word list
-```
-
-- One model call, `tool_choice: required`; the tool result is not sent back, and only the first usable call is run. The cost: answers read like templates. The gain: no model text can reach the caller, and one call instead of two against a small free quota.
-- `src/modules/support/`: `llm.ts` (call and guards), `repo.ts` (facts; ownership in the `WHERE`), `delay.ts` and `render.ts` (pure), `service.ts`, `routes.ts`.
-- Item names and cancel reasons are never read by this module, so text someone typed cannot be repeated or obeyed.
-- No database connection is held while waiting for the model.
-- Guards on the model: 4 s timeout, no retry, 30 s pause after 3 failures, wait on 429 until `retry-after`, 5 min off on a refused key or model, 2 at once, 8 a minute.
-
-## Trade-offs so far
-
-| Decision | Why | Cost |
+| What | Where | Result |
 |---|---|---|
-| A repeat that arrives while the first is running gets 409, not a wait | It holds no database connection while waiting | The caller has to send it again |
-| A retry must send the same body: the hash covers every field, ignored ones too | "Different body" then means what it says | Respelling a field or writing out a default is refused with 422 |
-| Queries give up after 7 s on the app's side | The database's own timeouts cannot fire if it stops answering | A 503 may come after the work was done; creation is safe to repeat |
-| The stored answer is replayed as it was | A repeat means the same request, so it gets the same answer | It can show an older status |
-| Migrations run at startup | The host's free plan has no one-off jobs or shell | Slightly slower boot; instances wait on a lock |
-| `/health` does no I/O | A database blip should not make the host restart the service | Dependency state is only on `/health/ready` |
-| Request clients to Redis fail fast | A request must not hang while Redis is away | Brief 503 errors during a Redis outage |
-| One "pass" job, not one job per order or a delayed job per offer | Nothing to rebuild after Redis loses data; repeat triggers collapse | Every pass reads all waiting orders |
-| No reassignment of an accepted order | The food may already be with the rider | A vanished rider's order waits for a person |
-| Own short migration runner | Few files, easy to explain | No down migrations |
-| Passwords use Argon2id from `node:crypto` | OWASP's first choice, with no extra package | Needs Node 24.7 or later |
-| Tokens are HS256 and last 7 days, with no revocation or refresh | One service issues and checks them; long test runs must not expire | A leaked token works until it expires |
-| No user lookup when checking a token | Riders ping often | A deleted user's token still passes; queries are scoped to the id |
-| At most 2 password checks run at once, 20 wait, the rest get 429 | A flood of logins must not starve other requests | A flood can also delay real logins |
-| Callers get 10 s to send a request; shutdown cuts what is still open after 5 s | A stalled caller must not hold a connection or block a deploy | A very slow upload, or a long stream at shutdown, is cut |
-| Live messages over Redis pub/sub, with no replay | One refresh repairs any loss, and a reconnect gets the current state | A client does not see what it missed while away |
-| ETA from straight lines and fixed speed | No road or traffic data | Rough, and can jump when a rider is assigned |
-| Latest position only, in Redis | 20 writes a second at 100 riders stay off Postgres | No route history; positions are lost with Redis and return within 5 s |
-| Server time on pings, last to arrive wins | The brief gives no ping time, and a rider's clock cannot be trusted | A delayed ping can show an older position for up to 5 s |
-| No account lockout; only login is limited per IP | A per-account limit would let anyone lock the demo accounts | A guesser with many addresses is slowed only by the cap |
-| Token bucket in Redis, written by hand | The burst and the refill state the two needs directly, and every line can be explained; a fixed window lets through twice the limit at its edge | Our code to test, not a plugin's |
-| The rate limiter allows the request when Redis cannot answer | A limiter must never be the reason an order or a ping fails | No limit while Redis is away |
-| Order and ping limits are far above real use | The load test may send 300 orders from one customer | They stop runaway clients, not patient ones |
-| The payment is applied inside the request, not queued | It is one small write, and the order shows as paid as soon as the answer arrives | A provider burst waits on the database pool |
-| A repeated payment event answers 200, not an error | Providers resend when they miss an answer | A replay within 300 s is not reported as an attack |
-| Refused payment events are not stored | A corrected event must work under the same id | Only the log shows them |
+| 300 orders, 100 riders, 26 Dec | local, no CPU limit | all delivered in 148 s; offer seen p50 0.49 s, p95 0.94 s, worst 1.0 s |
+| 300 orders, 100 riders, 26 Dec | live free instance | all delivered in 161 s; p50 0.85 s, p95 1.51 s, worst 2.16 s; no failed requests |
+| Streams during that live run | live | 198 open at the peak; all 300 saw `DELIVERED` |
+| 300 orders, 25 and 26 Dec | local, server held to 0.1 CPU | p95 75 to 83 s. Likely measured on battery: on charger the same limit gave p95 about 1.0 s. Not proven |
+
+The live and 0.1 CPU numbers were recorded earlier and not rerun for this document.
+
+## What I would do next
+
+1. Keep the live service awake (a pinger or a paid instance): after 17 idle minutes the first request took 18.3 s.
+2. Reassign an order when its rider goes silent before pickup.
+3. Add order lists per role, and a way to re-offer or refund an order dispatch gave up on.
+4. Close the demo gaps: private admin, test hook off, prices from a server-side menu, token revocation.
+5. Measure the database itself under load, and add metrics for offer wait and queue length.
+6. At city scale: dispatch per area instead of one pass over everything, Redis keys by city, the offline sweep as a single job, several servers load tested.
+7. Road distance and traffic for the ETA, then batching and surge.
