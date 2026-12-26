@@ -25,6 +25,19 @@ const schema = z.object({
   LLM_BASE_URL: z.url().default('https://api.groq.com/openai/v1'),
   LLM_MODEL: z.string().trim().min(1).default('openai/gpt-oss-20b'),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(100).max(8000).default(4000),
+  // Per-caller request limits. See plugins/rate-limit.ts.
+  RATE_LIMIT_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  // The header the host's proxy puts the caller's address in (on Render: cf-connecting-ip). Only name
+  // one that a caller cannot set. Without it, login is not limited per address.
+  CLIENT_IP_HEADER: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .optional()
+    .transform((value) => value || undefined),
   // Compared as text: z.coerce.boolean('false') would be true.
   ENABLE_EVAL_HOOKS: z
     .enum(['true', 'false'])

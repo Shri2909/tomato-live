@@ -30,6 +30,15 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...env, ENABLE_EVAL_HOOKS: '1' })).toThrow('ENABLE_EVAL_HOOKS');
   });
 
+  it('limits rates unless switched off, and takes the client IP only from a named header', () => {
+    expect(loadConfig(env).RATE_LIMIT_ENABLED).toBe(true);
+    expect(loadConfig({ ...env, RATE_LIMIT_ENABLED: 'false' }).RATE_LIMIT_ENABLED).toBe(false);
+    expect(() => loadConfig({ ...env, RATE_LIMIT_ENABLED: '0' })).toThrow('RATE_LIMIT_ENABLED');
+    expect(loadConfig(env).CLIENT_IP_HEADER).toBeUndefined();
+    expect(loadConfig({ ...env, CLIENT_IP_HEADER: '  ' }).CLIENT_IP_HEADER).toBeUndefined();
+    expect(loadConfig({ ...env, CLIENT_IP_HEADER: ' CF-Connecting-IP\n' }).CLIENT_IP_HEADER).toBe('cf-connecting-ip');
+  });
+
   it('requires an admin password that can be used to log in', () => {
     for (const ADMIN_PASSWORD of [undefined, 'p'.repeat(14), 'p'.repeat(129)]) {
       expect(() => loadConfig({ ...env, ADMIN_PASSWORD })).toThrow('ADMIN_PASSWORD');
